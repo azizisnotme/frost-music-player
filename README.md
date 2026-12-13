@@ -17,6 +17,31 @@ A Windows desktop music player: your local library, YouTube streaming through yt
 - **Sleep timer:** the moon button in the player bar cycles off, 15, 30 and 60 minutes, and end of this song. It fades out over 8 seconds before pausing.
 - **Importer:** a Liner entry. Liner has no documented export, so Frost reads the original public links or a pasted track list instead.
 
+## Look
+
+- **Logo:** an ice musical note: faceted, frosted ice with fern-like frost and a few small shards. Everything is in `branding/`:
+  - `png/frost-icon.png`: app icon, 1024 px, on a midnight-navy rounded tile (the exe, MSI, Start menu, taskbar and window icon).
+  - `png/frost-logo.png`: the same note alone, transparent, 1024 px (the boot screen uses `dist/logo-full.png`, 256 px).
+  - `png/frost-icon-small.png` and `png/frost-icon-small-{16,24,32,48,64}.png`: a simplified version with fewer facets and a thicker stem, for the ICO's small sizes; `png/frost-logo-small.png` is its transparent form (`dist/logo.png`, 128 px, used by the sidebar and the nav rail).
+  - `png/frost-wordmark.png`: the note and "Frost", 1840×760, transparent.
+  - `installer-dialog.bmp` and `installer-banner.bmp`: the MSI's welcome-dialog and banner art.
+
+  To change the logo, edit `branding/gen-logo.mjs` (it writes the SVGs), render each size, then rebuild the icon set:
+
+  ```bash
+  node branding/gen-logo.mjs
+  # needs a running Frost dev build with WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222
+  node branding/render.mjs branding/frost-icon.svg 1024 1024 branding/png/frost-icon.png   # and so on for each size above
+  cargo tauri icon branding/png/frost-icon.png -o src-tauri/icons
+  python branding/make-ico.py            # icon.ico with the simplified 16-48 px entries
+  cp branding/png/frost-icon-small-32.png src-tauri/icons/32x32.png
+  python branding/make-installer-art.py
+  ```
+
+- **Frost theme.** Midnight navy and deep frozen blue surfaces with ice-blue, pale cyan and a little lavender light; frosted-glass panels with a lit top edge; ice buttons, sliders and switches; faint crystal lines in two corners of the background. It is one layer at the end of `dist/app.css`, so every page and the mini player (`dist/mini.html`) follow it. The light theme uses the same structure in daylight colours. Artwork is never tinted or frosted over.
+- **Snowfall** (`dist/snow.js`): about one flake per 38,000 px² (at most 60), drawn 20 times a second on one canvas. It stops when Frost is minimised or hidden, and is off with Settings › Appearance › Snowfall, with Animations off, or with Windows' reduce-motion setting. It asks for a frame only when one is due: asking on every vsync kept the whole render pipeline at the screen's rate (180 Hz here). Measured on the release build, idle on Home: about 5% of one core with snow, under 1% without.
+- **Explore › Most popular** replaces Editors' picks: Deezer's overall chart (`chart/0/tracks`) in its own order, numbered, with the No. 1 large and *Play the chart*. Under it, *Your most played* lists your own songs by their real play counts. Nothing is estimated. The chart is shown as Deezer has it, seasonal songs included.
+
 ## Folder layout
 
 | Path | What it is |
@@ -82,7 +107,7 @@ Adding a command means adding it to `generate_handler!` in `main.rs`, to `COMMAN
 - Streams play through the local relay (`audio_base`), which sends CORS headers, so the visualizer's Web Audio analyser reads real audio from files and streams alike. Volume is applied after the analyser, so the visualizer does not depend on it.
 - User data lives in `%APPDATA%pp.frost.desktop`, never in the install folder; uninstalling leaves it and the music alone. A library file SQLite can't read is renamed to `frost-library.damaged-<time>.sqlite` (never deleted) and a fresh library starts.
 - A rescan keeps the row (likes, plays, playlists) of a file that was renamed or moved inside the scanned folder: same size, modification time, duration, title and artist.
-- Animation budget: the visualizer and lyrics draw at about 30 fps, whatever the monitor's refresh rate, and stop while the main window is minimized (unless the floating player shows the visualizer). Continuous CSS animations stay off the blurred panels, because each one repaints the panel every frame.
+- Animation budget: the visualizer and lyrics draw at about 30 fps, whatever the monitor's refresh rate. `offScreen()` in `app.js` is the one place that decides whether the main window can be seen (minimized, hidden, or the page hidden); while it is off screen, the visualizer, word-synced lyrics and snowfall ask for no frames at all, the audio carries on, and they resume when the window comes back. The mini player keeps its own visualizer. Continuous CSS animations stay off the blurred panels, because each one repaints the panel every frame.
 
 ## Universal import: what is supported
 
@@ -139,16 +164,37 @@ There is no account sign-in: none of these services lets a desktop app read play
 - **Offline playback.** Frost decides it is offline when Windows reports no network or a 4 s request to the catalogue host fails, and checks again every 30 s. Offline, it plays files, offline copies, and whatever is still in the stream cache. It skips songs that need the internet and says so. Autoplay picks only songs that play offline.
 - **Tested** with Frost's network blocked: a dead proxy for WebView2, Frost's HTTP client and yt-dlp. The PC's adapter stayed connected, because this machine's tools need it. The mixed playlist had a local file, an Archive download, "Monkeys Spinning Monkeys" (streamed from YouTube, with a CC BY-ND 4.0 copy found at 100%), "Numb" (no authorized copy, in the stream cache) and "Tough" (no authorized copy, not cached). The file, the download and the licensed copy played; "Numb" played from the cache while labelled *Needs internet*; "Tough" was skipped. With the song in two offline playlists, removing it from one kept the copy and removing it from the other deleted it. Deleting both playlists while the song was kept on its own also kept it, and releasing it deleted the copy. Neither file was ever touched.
 
+## Playing a song vs playing a collection
+
+- **A song** (from search, Explore, Most popular, a Home shelf, Jump back in, a menu's *Play now*) plays on its own. Your queued songs come next, then autoplay keeps going with similar songs.
+- **A collection** (a playlist, an album, Liked songs, an artist, the library, *Play the chart*) plays in its own order and stops at its end. Autoplay adds nothing to it, unless Settings › Playback › *Continue after playlists and albums* is on; then similar songs follow the last one.
+- **Add to queue / Play next** put a song right after the current one (after any songs you queued earlier), in front of the rest of the collection and of autoplay's picks. The collection's order is untouched.
+- The queue remembers which kind it is across restarts.
+
 ## Autoplay
 
-When the queue reaches its last song, Frost keeps playing songs similar to the one that started it (`dist/radio.js`).
+After a song you picked, Frost keeps playing songs similar to it (`dist/radio.js`).
 
-- **Candidates:** Deezer's public API (the seed artist's radio mix, the top songs of six related artists, a few of the seed artist's own), plus library songs by related artists or in the same genre and era. The seed is found by artist and title, then looser searches, then the artist alone.
-- **Scoring:** where the candidate came from, release year, loudness (Deezer's `gain`), tempo when known, popularity, your likes and plays of the artist, your skips (a radio song skipped in its first 30 s counts), and variety (an artist just played waits; the seed artist comes back only now and then). The pick is weighted among the best three, so two sessions differ.
-- **Never the same song.** A candidate is dropped when it matches the seed or anything heard this session by catalogue id, ISRC, the upload it plays from, or normalised title and artist. Versions are stripped from both ("(Official Video)", "- 2011 Remaster", "[Live]", "feat.", "Artist - " prefixes, "VEVO" and "- Topic" channels). The playable match is checked again after it resolves.
-- **Queue.** Radio songs are queued two ahead, so the next is ready before the current one ends. They always sit after the songs you queued, marked *Radio*, under *Queue › Autoplay*, with Play, More like this (follows that song from then on), Not interested (never picked again, its artist less often) and remove. Your queue and playlists are never changed. Autoplay is off while Repeat all is on, and can be turned off in the queue or in Settings › Playback.
+- **Genre first.** The seed's genre is the one Deezer files its album under, else Apple's (public iTunes Search), else the file's tag. Each candidate's genre is checked the same way on its own album. Same genre ranks highest (a little more when the sub-genre tag matches too), then a neighbouring genre (rock, alternative and metal; pop and dance; electro and dance; rap and R&B; and so on), then unknown, and a different genre almost never. Genre outweighs where a candidate came from.
+- **Candidates, in order of preference:** the seed artist's Deezer radio mix, the top songs of related artists, a few of the seed artist's own, Deezer's chart for the seed's genre, and library songs by related artists or in the same genre. When those run out it widens: the neighbouring genres' charts, then the overall chart and the whole library. It doesn't stop at "couldn't find" while a source is left.
+- **Seasonal songs** (Christmas and the like) are left out unless the seed is one: Deezer's genre charts are full of them in December.
+- **Scoring:** genre, where the candidate came from, release year, loudness (Deezer's `gain`), tempo when known, popularity, your likes and plays of the artist, your skips (a radio song skipped in its first 30 s counts), and variety (an artist just played waits; the seed artist comes back only now and then). The pick is weighted among the best three, so two sessions differ.
+- **Never the same song.** A candidate is dropped when it matches the seed or anything heard this session by catalogue id, ISRC, the upload it plays from, or normalised title and artist. Versions are stripped from both ("(Official Video)", "- 2011 Remaster", "[Live]", "feat.", "Artist - " prefixes, "VEVO" and "- Topic" channels, a leading "The"). The playable match is checked again after it resolves.
+- **Queue.** Three songs are kept ready ahead, found as soon as a song starts. They sit after the songs you queued, marked *Up next* and *Radio*, under *Queue › Autoplay*, which names the seed and its genre. Each has Play, More like this (autoplay follows that song from then on; it keeps its place in the queue, and only the radio songs after it are replaced), Not interested (never picked again, its artist less often) and remove. Autoplay is off while Repeat all is on, and can be turned off in the queue or in Settings › Playback.
+- **Never stuck.** Each search has a time limit (20 s to match a song, 75 s per pass). *Finding similar songs* shows only while a search is really running. If one fails, the queue says why, keeps everything already queued, offers *Try now*, and retries by itself after 10, 30, 60 and 120 s. At the end of the queue Frost waits at most 30 s for a pick, then stops with a message instead of hanging. Pressing Next again while it waits does not stack more skips, and if you play something else meanwhile the wait is dropped.
+- **Search no longer blocks it.** Searching uses its own yt-dlp failure counter. Before, a few failed searches put song matching into a 45 s cool-down too, which is what left autoplay on "Finding similar songs" and then "couldn't find" after searching during playback.
 - **Only real songs:** a candidate is queued only after it has been matched to something Frost can play (a library song, or a stream judged by the replacement rules). Offline, only songs already playable offline are picked.
-- **Tested** with `node tests/radio.test.js`, and in the app from "Numb" by Linkin Park: ten songs played one after another, each checked to be advancing in real time, with no repeats and no artist twice in a row.
+- **Tested** with `node tests/radio.test.js` (80 checks), and in the app (test library, 2026-12-12). Seeds and what Deezer files the three picks under:
+  | Seed | Seed genre | Picks (Deezer's genre for each; "?" = the check couldn't find the song on Deezer) |
+  |---|---|---|
+  | Foo Fighters, "Everlong" | Rock | The Darkness (Rock), Pearl Jam (Rock), Audioslave (?) |
+  | The Smashing Pumpkins, "1979" | Alternative | Placebo (Alternative), Pixies (Alternative), Radiohead (Alternative) |
+  | Metallica, "Enter Sandman" | Metal | Iron Maiden (?), Machine Head (Metal), Rammstein (?) |
+  | Dua Lipa, "Levitating" | Dance | Selena Gomez (Pop), Rudimental (Dance), Sia (Electro/Dance/Pop) |
+  | Daft Punk, "One More Time" | Electro | Flight Facilities (Electro), DJ Mehdi (Electro), Sébastien Tellier (Electro) |
+  | Kendrick Lamar, "HUMBLE." | Rap/Hip Hop | JAY-Z (?), Rae Sremmurd (Rap/Hip Hop), Quavo (Rap/Hip Hop) |
+
+  Three searches typed while a pick was being found: three picks ready in 8.5 s. With the catalogue and library cut off: *failed* in 1.3 s with *Try now*, the queue kept; *Try now* recovered three picks. No repeats and no artist twice in a row in any run.
 
 ## Mini player
 
@@ -165,7 +211,7 @@ A separate window (`src-tauri/src/mini.rs`) that holds no audio: it sends every 
 - **Replacements.** When YouTube refuses an upload for good (removed, private, blocked in your country, age-restricted, members-only, no audio), Frost searches `artist title` and `artist title official audio` at once and judges every result (`frost-core/src/matching.rs`). It needs every word of the title, the same artist (the channel or the title naming them), no other version (live, cover, remix, karaoke, instrumental, slowed, sped-up, nightcore, acoustic, a labelled "… Version" or "… Session"), and the same length (within 10%, at least 15 s; the official audio of a music video may be up to a quarter shorter). It prefers YouTube Music's own track, then the artist's channel, then official audio and an exact length. Temporary problems (network, a YouTube bot check, engine errors) are retried once and never trigger a replacement.
 - **Identity.** A streamed song is identified by the upload it was added from. Its replacement is stored separately (`sources` table in `frost-library.sqlite`, with confidence, both titles and when it was last checked), so title, artist, likes, plays and playlists never move. A replacement that stops working is searched for again. A song with no match is not searched again for six hours unless you play it again.
 - **Diagnostics.** Settings › Playback diagnostics opens a report covering every song whose original upload didn't play: why, what was searched, every result with its score and the reason it was accepted or rejected, and what plays instead.
-- **Sources that play audio:** your own files; YouTube (through yt-dlp); and openly licensed Internet Archive downloads. Deezer and Apple are used only for catalogue data (charts, Editors' picks, covers); their tracks play through a matched YouTube upload or a library file. Nothing bypasses region locks, sign-ins or DRM: an upload that is blocked here is replaced by one that isn't, or reported as unavailable.
+- **Sources that play audio:** your own files; YouTube (through yt-dlp); and openly licensed Internet Archive downloads. Deezer and Apple are used only for catalogue data (charts, Most popular, genres, covers); their tracks play through a matched YouTube upload or a library file. Nothing bypasses region locks, sign-ins or DRM: an upload that is blocked here is replaced by one that isn't, or reported as unavailable.
 
 ## Releases and updates
 

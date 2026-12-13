@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs>
+  <clipPath id="noteClip"><ellipse cx="410" cy="730" rx="170" ry="122" transform="rotate(-24 410 730)" /><polygon points="496,190 572,166 572,700 496,700" /><path d="M 572 168 C 590 266, 692 298, 744 390 C 792 474, 778 564, 734 626 C 750 558, 736 494, 692 454 C 656 422, 614 408, 572 396 Z" /></clipPath>
+  <linearGradient id="base" x1="0.15" y1="0.1" x2="0.85" y2="0.95"><stop offset="0" stop-color="#9fe6ff"/><stop offset=".45" stop-color="#2f86d6"/><stop offset="1" stop-color="#0b2a66"/></linearGradient>
+  <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f4fdff"/><stop offset=".5" stop-color="#9fe2ff"/><stop offset="1" stop-color="#4c8fd6"/></linearGradient>
+  <filter id="frostGrain" x="0" y="0" width="1" height="1"><feTurbulence type="fractalNoise" baseFrequency=".85" numOctaves="2" seed="7"/><feColorMatrix values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  3.2 0 0 0 -1.75"/></filter>
+  <filter id="frostCloud" x="0" y="0" width="1" height="1"><feTurbulence type="fractalNoise" baseFrequency=".011" numOctaves="4" seed="19"/><feColorMatrix values="0 0 0 0 .92  0 0 0 0 .98  0 0 0 0 1  2.4 0 0 0 -1.05"/></filter>
+  <filter id="blur18" x="-.5" y="-.5" width="2" height="2"><feGaussianBlur stdDeviation="9"/></filter>
+  <filter id="soft" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="1.2" result="b"/><feGaussianBlur stdDeviation="7" in="SourceGraphic" result="g"/><feMerge><feMergeNode in="g"/><feMergeNode in="b"/></feMerge></filter>
+  <filter id="glow" x="-.5" y="-.5" width="2" height="2"><feGaussianBlur stdDeviation="60"/></filter>
+  <filter id="shadow" x="-.5" y="-.5" width="2" height="2"><feGaussianBlur stdDeviation="22"/></filter>
+  
+</defs><g transform="translate(512 512) scale(1.08) translate(-518 -513)">
+  <g>
+    <ellipse cx="410" cy="730" rx="170" ry="122" transform="rotate(-24 410 730)" fill="none" stroke="url(#rim)" stroke-width="30" stroke-linejoin="round"/><polygon points="496,190 572,166 572,700 496,700" fill="none" stroke="url(#rim)" stroke-width="30" stroke-linejoin="round"/><path d="M 572 168 C 590 266, 692 298, 744 390 C 792 474, 778 564, 734 626 C 750 558, 736 494, 692 454 C 656 422, 614 408, 572 396 Z" fill="none" stroke="url(#rim)" stroke-width="30" stroke-linejoin="round"/>
+    <g clip-path="url(#noteClip)">
+      <rect width="1024" height="1024" fill="url(#base)"/>
+      <g opacity="1"><polygon points="570.5,76.4 553.2,228.0 394.3,174.2" fill="rgb(215,246,255)"/><polygon points="570.5,76.4 726.6,170.9 553.2,228.0" fill="rgb(165,231,255)"/><polygon points="394.3,174.2 553.2,228.0 411.7,392.2" fill="rgb(197,241,255)"/><polygon points="553.2,228.0 476.7,349.9 411.7,392.2" fill="rgb(159,229,255)"/><polygon points="553.2,228.0 726.6,170.9 654.2,399.3" fill="rgb(163,230,255)"/><polygon points="553.2,228.0 654.2,399.3 476.7,349.9" fill="rgb(102,189,239)"/><polygon points="726.6,170.9 879.5,199.2 654.2,399.3" fill="rgb(177,235,255)"/><polygon points="879.5,199.2 777.3,409.0 654.2,399.3" fill="rgb(120,203,245)"/><polygon points="476.7,349.9 544.6,495.5 386.6,477.1" fill="rgb(194,240,255)"/><polygon points="476.7,349.9 654.2,399.3 544.6,495.5" fill="rgb(187,237,255)"/><polygon points="654.2,399.3 643.8,495.4 544.6,495.5" fill="rgb(83,174,232)"/><polygon points="654.2,399.3 777.3,409.0 842.2,519.3" fill="rgb(149,225,255)"/><polygon points="654.2,399.3 842.2,519.3 643.8,495.4" fill="rgb(117,200,244)"/><polygon points="226.4,564.2 386.6,477.1 320.0,642.2" fill="rgb(201,242,255)"/><polygon points="226.4,564.2 320.0,642.2 199.0,622.7" fill="rgb(194,240,255)"/><polygon points="386.6,477.1 544.6,495.5 320.0,642.2" fill="rgb(215,246,255)"/><polygon points="544.6,495.5 519.2,620.1 320.0,642.2" fill="rgb(188,238,255)"/><polygon points="544.6,495.5 643.8,495.4 685.3,649.3" fill="rgb(142,220,252)"/><polygon points="544.6,495.5 685.3,649.3 519.2,620.1" fill="rgb(135,214,250)"/><polygon points="199.0,622.7 320.0,642.2 366.1,833.3" fill="rgb(182,236,255)"/><polygon points="199.0,622.7 366.1,833.3 232.7,837.6" fill="rgb(184,237,255)"/><polygon points="320.0,642.2 519.2,620.1 366.1,833.3" fill="rgb(128,209,248)"/><polygon points="519.2,620.1 477.8,809.6 366.1,833.3" fill="rgb(67,161,227)"/><polygon points="519.2,620.1 685.3,649.3 477.8,809.6" fill="rgb(112,197,242)"/><polygon points="685.3,649.3 622.5,838.1 477.8,809.6" fill="rgb(117,200,244)"/><polygon points="232.7,837.6 366.1,833.3 181.4,1034.1" fill="rgb(162,230,255)"/><polygon points="366.1,833.3 377.0,962.0 181.4,1034.1" fill="rgb(111,196,242)"/><polygon points="366.1,833.3 477.8,809.6 490.0,1033.0" fill="rgb(141,219,252)"/><polygon points="366.1,833.3 490.0,1033.0 377.0,962.0" fill="rgb(134,213,249)"/><polygon points="477.8,809.6 622.5,838.1 618.7,988.6" fill="rgb(139,217,251)"/><polygon points="477.8,809.6 618.7,988.6 490.0,1033.0" fill="rgb(138,217,251)"/></g>
+      
+      
+      <g filter="url(#blur18)" opacity="0.5">
+        <path d="M 510 240 L 522 236 L 526 600 L 512 610 Z" fill="#fff"/>
+        <ellipse cx="350" cy="690" rx="70" ry="20" transform="rotate(-30 350 690)" fill="#fff"/>
+        <path d="M 600 230 C 640 270, 690 300, 715 350" stroke="#fff" stroke-width="12" fill="none" stroke-linecap="round"/>
+      </g>
+    </g>
+    
+    
+  </g></g></svg>

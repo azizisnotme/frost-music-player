@@ -74,4 +74,28 @@ ok(R.score({ ...base, artist: 'Linkin Park' }, ctx) < R.score(base, ctx), 'the s
   ok(new Set(got.map(p => R.mainArtist(p.artist))).size >= 6, `variety: ${new Set(got.map(p => R.mainArtist(p.artist))).size} artists in twenty songs`);
 }
 ok(R.choose([{ title: 'Numb', artist: 'Linkin Park', weight: 1 }], ctx).pick === null, 'nothing eligible: no pick, nothing invented');
+// ---- genres: tags and Apple genres map onto Deezer's, the most specific words first
+const G = [['Alternative Rock', 'Alternative'], ['Nu Metal', 'Metal'], ['Heavy Metal', 'Metal'], ['Post-Hardcore', 'Alternative'], ['Pop Punk', 'Alternative'],
+  ['Hip-Hop/Rap', 'Rap/Hip Hop'], ['R&B/Soul', 'R&B'], ['Electronic', 'Electro'], ['Deep House', 'Electro'], ['Garage Rock', 'Rock'], ['Hard Rock', 'Rock'],
+  ['Dance', 'Dance'], ['K-Pop', 'Pop'], ['Pop', 'Pop'], ['Classical', 'Classical'], ['Singer/Songwriter', 'Folk'], ['Soundtrack', 'Films/Games'], ['Rock', 'Rock'], ['', ''], ['Spoken Word', '']];
+for (const [tag, want] of G) ok(R.genreOf(tag) === want, `genre "${tag}" → "${R.genreOf(tag)}", want "${want}"`);
+ok(R.genreNear('Rock', 'Metal') && R.genreNear('Alternative', 'Rock') && !R.genreNear('Rock', 'Rap/Hip Hop'), 'Rock, Alternative and Metal are neighbours; Rap is not');
+ok(R.genreNeighbours('Metal').includes('Rock') && !R.genreNeighbours('Metal').includes('Metal'), 'neighbours of a genre exclude itself');
+{
+  const seedG = { title: 'Numb', artist: 'Linkin Park', genre: 'Alternative', sub: 'Alternative Rock' };
+  const base = { weight: 0.8, title: 'x', artist: 'Someone' };
+  const same = R.score({ ...base, genre: 'Alternative' }, { seed: seedG }), near = R.score({ ...base, genre: 'Rock' }, { seed: seedG });
+  const other = R.score({ ...base, genre: 'Pop' }, { seed: seedG }), unknown = R.score({ ...base, genre: '' }, { seed: seedG });
+  ok(same > near && near > unknown && unknown > other, `same genre > neighbour > unknown > other genre (${[same, near, unknown, other].map(x => x.toFixed(2))})`);
+  // a weaker same-genre candidate still beats a stronger one from another genre
+  ok(R.score({ ...base, weight: 0.5, genre: 'Alternative' }, { seed: seedG }) > R.score({ ...base, weight: 1, genre: 'Pop' }, { seed: seedG }), 'genre outweighs the source weight');
+  const g = { seed: seedG }, pool = [{ ...base, title: 'Pop hit', artist: 'P', weight: 1, genre: 'Pop' }, { ...base, title: 'Rock one', artist: 'Q', weight: 0.6, genre: 'Alternative' }];
+  let rockFirst = 0; for (let i = 0; i < 50; i++) if (R.choose(pool, g, () => i / 50).ranked[0].c.genre === 'Alternative') rockFirst++;
+  ok(rockFirst === 50, 'the same-genre candidate ranks first every time');
+}
+
+// a leading "The" is not part of an artist's identity (channel names often drop it)
+ok(R.mainArtist('Smashing Pumpkins') === R.mainArtist('The Smashing Pumpkins'), '"The" does not split an artist');
+ok(R.mainArtist('The The') !== '' && R.mainArtist('Theory of a Deadman') === R.mainArtist('Theory Of A Deadman'), 'only a separate leading "The" is dropped');
+
 console.log(`radio: ${checks} checks passed`);

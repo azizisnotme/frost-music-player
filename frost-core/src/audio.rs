@@ -17,6 +17,9 @@ const UPDATE_TTL: i64 = 24 * 3600;
 // AAC stays as the fallback. The blob cache records the real MIME type, so either plays.
 const FORMAT: &str = "251/bestaudio[acodec=opus]/140/bestaudio[ext=m4a]/bestaudio";
 const BREAKER: &str = "yt-dlp";
+/// Searches count failures on their own: a run of failed searches never stops songs from resolving
+/// (playback, autoplay's matches), which share nothing with them but the yt-dlp binary.
+const SEARCH_BREAKER: &str = "yt-dlp-search";
 const POOL: usize = 5;
 const BACKLOG: usize = 40;
 const RIDE: Duration = Duration::from_secs(12);
@@ -583,8 +586,8 @@ impl Resolver {
         if q.is_empty() {
             return Ok(vec![]);
         }
-        if !self.breakers.ready(BREAKER) {
-            return Err(anyhow!("resolver is cooling down"));
+        if !self.breakers.ready(SEARCH_BREAKER) {
+            return Err(anyhow!("yt-dlp search is cooling down"));
         }
         let target = format!("ytsearch{}:{}", limit.clamp(1, 50), q);
         let out = self.run([
@@ -602,11 +605,11 @@ impl Resolver {
         ]);
         match out {
             Ok(text) => {
-                self.breakers.succeeded(BREAKER);
+                self.breakers.succeeded(SEARCH_BREAKER);
                 Ok(text.lines().filter_map(parse_row).collect())
             }
             Err(e) => {
-                self.breakers.failed(BREAKER);
+                self.breakers.failed(SEARCH_BREAKER);
                 Err(e)
             }
         }
@@ -893,6 +896,16 @@ pub fn default_breakers() -> Arc<Breakers> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failed_searches_never_cool_down_song_resolving() {
+        let b = super::default_breakers();
+        for _ in 0..10 {
+            b.failed(super::SEARCH_BREAKER);
+        }
+        assert!(!b.ready(super::SEARCH_BREAKER));
+        assert!(b.ready(super::BREAKER));
+    }
+
     #[test]
     fn checksum_is_read_for_the_exact_asset_only() {
         let sums = "aaaa  yt-dlp\n\

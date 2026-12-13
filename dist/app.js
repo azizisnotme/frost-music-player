@@ -104,7 +104,7 @@ const fail = e => toast(String(e && e.message || e), true);
 
 // ---------------------------------------------------------------- state
 const DEF = {
-  name: '', theme: 'dark', accent: 'ice', animations: true, compact: false,
+  name: '', theme: 'dark', accent: 'ice', animations: true, compact: false, snow: true,
   volume: 0.8, speed: 1, shuffle: false, repeat: 'off', sinkId: '',
   musicDirs: [], autoScan: true, preferTags: true,
   downloadDir: '', dlConcurrent: 2, dlAskDup: true,
@@ -122,7 +122,7 @@ const DEF = {
   // equalizer: ten band gains in dB (31 Hz … 16 kHz), all 0 = off
   dspEq: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   // when the queue runs out, keep playing similar songs (dist/radio.js)
-  autoplay: true,
+  autoplay: true, autoplayLists: false,
 };
 const S = {
   settings: { ...DEF },
@@ -186,7 +186,7 @@ function saveSettings() {
   saveTimer = setTimeout(() => invoke('state_set', { key: 'settings', value: JSON.stringify(S.settings) }).catch(fail), 300);
 }
 const saveQueue = debounce(() => {
-  invoke('state_set', { key: 'queue', value: JSON.stringify({ ids: S.queue, auto: S.queue.filter(id => S.auto.has(id)), qi: S.qi, pos: audio.currentTime || S.pendingStart || 0 }) }).catch(() => {});
+  invoke('state_set', { key: 'queue', value: JSON.stringify({ ids: S.queue, auto: S.queue.filter(id => S.auto.has(id)), manual: S.queue.filter(id => S.manual.has(id)), mode: S.qmode, qi: S.qi, pos: audio.currentTime || S.pendingStart || 0 }) }).catch(() => {});
 }, 600);
 function set(k, v) { S.settings[k] = v; saveSettings(); }
 
@@ -200,6 +200,7 @@ function applyAppearance() {
   const tabs = $('#tabs'), where = { side: $('#main'), bottom: $('#bottom') }[s.navPos] || $('#top');
   if (tabs.parentElement !== where) where.prepend(tabs);
   r.dataset.accent = s.accent;
+  if (typeof snowSync === 'function') snowSync();
 }
 
 // ---------------------------------------------------------------- library data
@@ -254,6 +255,10 @@ let lastCounted = null;
 // temporary streamed-audio cache play offline; Frost keeps no other copies of streamed songs.
 S.net = true;
 S.auto = new Set();  // queue entries autoplay added (always after the songs you queued)
+S.manual = new Set();  // songs you queued yourself: they play next, before the rest of a collection
+// 'song': one song started on its own (search, Discover, home, menus); autoplay keeps it going.
+// 'list': a playlist, album, Liked songs or another ordered collection; its order is kept and it ends with the collection.
+S.qmode = 'list';
 S.off = new Map();      // path -> device | missing | saved | downloading | failed | none | cached | online
 S.offInfo = new Map();  // path -> { state, path (offline copy), note, job, wanted, kept }
 S.offLists = new Set(); // playlists marked "available offline"
@@ -380,9 +385,11 @@ function prefetchNext() {
   if (n && n.kind === 'yt' && S.audioBase && S.net && !S.avail.has(n.path)) invoke('audio_play', { vid: n.path, title: n.title, artist: n.artist || '', dur: n.dur || 0 })
     .then(r => { setAvail(n.path, r.state); fetch(`${S.audioBase}/pre?ids=${encodeURIComponent(r.vid)}`).catch(() => {}); }).catch(() => {});
 }
-function playList(ids, i = 0) {
+/** Starts a new queue. mode 'song' for one song started on its own (autoplay follows it), 'list' for a collection. */
+function playList(ids, i = 0, mode = 'list') {
   if (!ids.length) return;
-  S.auto.clear(); if (typeof radioReset === 'function') radioReset();
+  S.qmode = mode === 'song' ? 'song' : 'list';
+  S.auto.clear(); S.manual.clear(); if (typeof radioReset === 'function') radioReset();
   S.queue = ids.slice();
   S.qi = Math.max(0, Math.min(i, ids.length - 1));
   S.orig = null;
@@ -419,6 +426,7 @@ function togglePlay() {
   if (!audio.src) { load(S.queue[S.qi], true, S.pendingStart); return; }
   if (audio.paused) audio.play().catch(fail); else audio.pause();
 }
+let nextWaiting = false;
 function next(auto = false) {
   if (S.qi < 0) return;
   if (!auto && typeof noteSkip === 'function') noteSkip(cur(), audio.currentTime);
@@ -426,9 +434,18 @@ function next(auto = false) {
   if (auto && S.settings.repeat === 'one') { audio.currentTime = 0; audio.play().catch(() => {}); return; }
   if (S.qi + 1 < S.queue.length) S.qi++;
   else if (S.settings.repeat === 'all' && S.queue.length) S.qi = 0;
-  else if (S.settings.autoplay && typeof radioWait === 'function' && radioWait()) {
-    // autoplay is still finding the next song: carry on as soon as it is queued
-    radioWait().then(() => { if (S.qi + 1 < S.queue.length) next(); else if (auto) { audio.pause(); renderPlayer(); } });
+  else if (typeof radioActive === 'function' && radioActive()) {
+    // autoplay has no song ready yet: ask it now and wait (bounded); it says itself when it finds nothing.
+    // One wait at a time: each extra press would otherwise skip one more of the songs it finds, unheard
+    if (nextWaiting) return;
+    nextWaiting = true;
+    const from = S.queue[S.qi];
+    if (!auto) toast('Autoplay is finding the next song…');
+    radioEnsure().catch(() => false).then(ok => {
+      nextWaiting = false;
+      if (S.queue[S.qi] !== from) return;   // something else was played meanwhile
+      if (ok && S.qi + 1 < S.queue.length) next(); else if (auto) { audio.pause(); audio.currentTime = 0; renderPlayer(); }
+    });
     return;
   }
   else { if (auto) { audio.pause(); audio.currentTime = 0; renderPlayer(); } return; }
@@ -461,19 +478,26 @@ function cycleRepeat() {
   renderPlayer();
 }
 function queueChanged() { S.orig = null; saveQueue(); rerenderLists(); renderPlayer(); }
+/** Where the next queued song goes: after the current one and the songs you queued before it, ahead of the
+ *  rest of a playlist or album and of anything autoplay picked. */
+function nextUpIndex() {
+  let k = S.qi + 1;
+  while (k < S.queue.length && S.manual.has(S.queue[k]) && !S.auto.has(S.queue[k])) k++;
+  return k;
+}
 function addToQueue(ids) {
-  if (S.qi < 0) { playList(ids, 0); return; }
-  // your songs go before autoplay's, which always stay at the end
-  const k = S.queue.findIndex((id, j) => j > S.qi && S.auto.has(id));
-  S.queue.splice(k < 0 ? S.queue.length : k, 0, ...ids); queueChanged(); toast(ids.length > 1 ? `Added ${ids.length} songs to the queue` : 'Added to queue');
+  if (S.qi < 0) { playList(ids, 0, ids.length === 1 ? 'song' : 'list'); return; }
+  ids.forEach(id => { S.manual.add(id); S.auto.delete(id); });
+  S.queue.splice(nextUpIndex(), 0, ...ids); queueChanged(); toast(ids.length > 1 ? `Added ${ids.length} songs to the queue` : 'Added to queue');
 }
 function playNext(ids) {
-  if (S.qi < 0) { playList(ids, 0); return; }
+  if (S.qi < 0) { playList(ids, 0, ids.length === 1 ? 'song' : 'list'); return; }
+  ids.forEach(id => S.manual.add(id));
   S.queue.splice(S.qi + 1, 0, ...ids); queueChanged(); toast('Playing next');
 }
 function removeFromQueue(i) {
   if (i === S.qi) return;
-  S.auto.delete(S.queue[i]);
+  S.auto.delete(S.queue[i]); S.manual.delete(S.queue[i]);
   S.queue.splice(i, 1);
   if (i < S.qi) S.qi--;
   queueChanged();
@@ -490,7 +514,7 @@ function moveInQueue(from, to) {
 }
 function clearQueue() {
   if (S.qi < 0) return;
-  S.queue = [S.queue[S.qi]]; S.qi = 0; S.auto.clear(); queueChanged();
+  S.queue = [S.queue[S.qi]]; S.qi = 0; S.auto.clear(); S.manual.clear(); queueChanged();
 }
 async function toggleFav(id) {
   const t = S.tracks.get(id);
@@ -656,14 +680,21 @@ let vizRaf = 0, vizIdle = 0, freqBuf = null, waveBuf = null, lastVizSend = 0, la
 const VIZ_Q = { low: { fps: 20, dpr: 1 }, medium: { fps: 30, dpr: 1.5 }, high: { fps: 60, dpr: 2 } };
 const vizQ = () => VIZ_Q[S.settings.vizQuality] || VIZ_Q.medium;
 let VIZ_FRAME = 1000 / 30;
-// a hidden page gets no animation frames; a timer keeps the floating player's visualizer fed
-const vizNext = () => document.hidden ? setTimeout(() => vizFrame(performance.now()), VIZ_FRAME) : requestAnimationFrame(vizFrame);
+// an unseen window needs no animation frames (a hidden page gets none, a minimised one still would at the
+// screen's rate); a timer at the visualizer's own rate keeps the floating player fed
+// on screen: wait for the next frame to be due, then ask for one animation frame (asking every vsync and
+// skipping most kept the render pipeline at the screen's rate, 180 Hz here, for a 30 fps visualizer)
+const vizNext = () => {
+  if (offScreen()) return setTimeout(() => vizFrame(performance.now()), VIZ_FRAME);
+  const wait = VIZ_FRAME - (performance.now() - lastVizDraw) - 3;
+  return wait > 1 ? setTimeout(() => { vizRaf = requestAnimationFrame(vizFrame); }, wait) : requestAnimationFrame(vizFrame);
+};
 // WebView2 keeps the page "visible" (and animating) while the window is minimized, so ask the window
-let winMin = false;
-const offScreen = () => document.hidden || winMin;
+let winMin = false, winHidden = false;
+const offScreen = () => document.hidden || winMin || winHidden;
 // nothing is drawn into a hidden window; only the floating player keeps the loop alive then
 function vizWanted() { return S.settings.viz && ((!offScreen() && vizTargets.size > 0) || (miniOpen && miniViz)); }
-document.addEventListener('visibilitychange', () => vizKick());
+document.addEventListener('visibilitychange', () => { vizKick(); resumeLyricSync(); });
 function vizKick() {
   vizIdle = 0;   // a fresh still frame (paused track change, style change) gets drawn too
   if (vizRaf || !vizWanted()) return;
@@ -675,7 +706,7 @@ function vizFrame(now) {
   for (const c of vizTargets) if (!c.isConnected) vizTargets.delete(c);
   if (!vizWanted()) return;
   const q = vizQ(); VIZ_FRAME = 1000 / q.fps;
-  if (!document.hidden && now - lastVizDraw < VIZ_FRAME - 2) { vizRaf = vizNext(); return; }
+  if (!offScreen() && now - lastVizDraw < VIZ_FRAME - 2) { vizRaf = vizNext(); return; }
   lastVizDraw = now;
   if (!freqBuf) { freqBuf = new Uint8Array(analyser.frequencyBinCount); waveBuf = new Uint8Array(analyser.fftSize); }
   const playing = !audio.paused;
@@ -990,8 +1021,10 @@ function wireCards(root, ctx = {}) {
     const play = !!e.target.closest('[data-play]');
     const { act, id } = c.dataset;
     if (act === 'track') {
-      const list = ctx[c.closest('[data-ctx]')?.dataset.ctx] || [Number(id)];
-      playList(list, Math.max(0, list.indexOf(Number(id))));
+      // Liked songs and the library grid are collections (kept in order); the other shelves are single picks
+      const key = c.closest('[data-ctx]')?.dataset.ctx, list = ctx[key];
+      if (list && (key === 'Liked songs' || key === 'lib')) playList(list, Math.max(0, list.indexOf(Number(id))), 'list');
+      else playList([Number(id)], 0, 'song');
     } else if (act === 'album') { const a = albums().find(x => x.key === id); if (!a) return; play ? playList(a.ids) : go('album', id); }
     else if (act === 'artist') { const a = artists().find(x => x.key === id); if (!a) return; play ? playList(a.ids) : go('artist', id); }
     else if (act === 'playlist') { const p = S.playlists.find(x => x.id === Number(id)); if (!p) return; play ? playList(p.tracks) : go('playlist', p.id); }
@@ -1050,7 +1083,7 @@ function songList(ids, o = {}) {
   }
   const idx = e => { const r = e.target.closest('.r'); return r ? Number(r.dataset.i) : -1; };
   const lowerHalf = (e, r) => { const b = r.getBoundingClientRect(); return e.clientY > b.top + b.height / 2; };
-  const play = i => o.onPlay ? o.onPlay(i) : (isCur(i) ? togglePlay() : playList(ids, i));
+  const play = i => o.onPlay ? o.onPlay(i) : (isCur(i) ? togglePlay() : o.single ? playList([ids[i]], 0, 'song') : playList(ids, i, 'list'));
   body.addEventListener('click', e => {
     const i = idx(e);
     if (i < 0) return;
@@ -1111,7 +1144,7 @@ function trackMenu(x, y, id, ctx = {}) {
   const t = S.tracks.get(id);
   if (!t) return;
   const items = [
-    { icon: 'play', text: 'Play now', run: () => ctx.list?.onPlay ? ctx.list.onPlay(ctx.i) : playList([id]) },
+    { icon: 'play', text: 'Play now', run: () => ctx.list?.onPlay ? ctx.list.onPlay(ctx.i) : playList([id], 0, 'song') },
     { icon: 'playnext', text: 'Play next', run: () => playNext([id]) },
     { icon: 'addq', text: 'Add to queue', run: () => addToQueue([id]) },
     { icon: 'plus', text: 'Add to playlist…', run: () => playlistPicker(x, y, [id]) },
@@ -1358,11 +1391,11 @@ VIEWS.home = () => {
   wireCards(p, ctx);
   p.addEventListener('click', e => {
     const r = e.target.closest('[data-r]')?.dataset.r;
-    if (r === 'play') { if (cur()) { togglePlay(); rerender(); } else if (heroT) playList([heroT.id], 0); }
+    if (r === 'play') { if (cur()) { togglePlay(); rerender(); } else if (heroT) playList([heroT.id], 0, 'song'); }
     if (r === 'shuffle') { const ids = lib.map(t => t.id); for (let i = ids.length - 1; i > 0; i--) { const k = Math.random() * (i + 1) | 0; [ids[i], ids[k]] = [ids[k], ids[i]]; } if (ids.length) playList(ids, 0); }
     if (r === 'now') go('now');
     const j = e.target.closest('.j');
-    if (j) { const ids = jump.map(t => t.id); playList(ids, ids.indexOf(Number(j.dataset.id))); }
+    if (j) playList([Number(j.dataset.id)], 0, 'song');
     const m = e.target.closest('[data-more]')?.dataset.more;
     if (m === 'liked') { S.libTab = 'songs'; S.libF = { ...LF0(), fav: true }; saveLibF(); go('library'); }
     if (m === 'added') { S.libTab = 'songs'; S.libF = LF0(); saveLibF(); S.libSort = { k: 'added', d: -1 }; go('library'); }
@@ -1565,7 +1598,7 @@ VIEWS.library = () => {
         for (const id of g) {
           const t = S.tracks.get(id);
           const r = el(`<div style="display:flex;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--line)"><span class="faint" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px">${esc(t.path)}</span><span class="faint">${fmt(t.dur)}</span><button class="btn sm" data-play>${icon('play')}Play</button><button class="btn sm danger" data-rm>${icon('trash')}Remove</button></div>`);
-          $('[data-play]', r).onclick = () => playList([id]);
+          $('[data-play]', r).onclick = () => playList([id], 0, 'song');
           $('[data-rm]', r).onclick = () => removeTracks([id]);
           box.append(r);
         }
@@ -1680,7 +1713,7 @@ VIEWS.queue = () => {
   p.append(el(`<section class="block"><div class="block-head"><h2>Up next</h2><span class="faint" style="font-size:12px">Drag to reorder</span></div></section>`));
   const all = S.queue.slice(S.qi + 1), cut = all.findIndex(id => S.auto.has(id));
   const upcoming = cut < 0 ? all : all.slice(0, cut), autos = cut < 0 ? [] : all.slice(cut);
-  if (!upcoming.length) p.append(el(`<div class="note">Nothing queued after this song.${S.settings.repeat === 'all' ? ' Repeat is on, so the queue starts over.' : S.settings.autoplay ? ' Autoplay continues below.' : ''}</div>`));
+  if (!upcoming.length) p.append(el(`<div class="note">Nothing queued after this song.${S.settings.repeat === 'all' ? ' Repeat is on, so the queue starts over.' : typeof radioActive === 'function' && radioActive() ? ' Autoplay continues below.' : ''}</div>`));
   else p.append(songList(upcoming, {
     isCurrent: () => false,
     onPlay: i => { S.qi = S.qi + 1 + i; load(S.queue[S.qi]); rerender(); },
@@ -1698,19 +1731,25 @@ function autoplaySet(on) {
 }
 /** The queue's autoplay part: what's coming, why, and ways to steer it. */
 function radioSection(t, base, autos) {
-  const s = S.settings, seed = typeof radioSeed === 'function' ? radioSeed() : null;
-  const why = !s.autoplay ? 'Off. Turn it on to keep playing similar songs when the queue ends.' : s.repeat === 'all' ? 'Paused while Repeat all is on.'
-    : seed ? `Similar to “${esc(seed.title)}” by ${esc(seed.artist || 'unknown artist')}` : 'Starts when the queue reaches its last song.';
+  const s = S.settings, st = typeof radioStatus === 'function' ? radioStatus() : { status: 'idle', active: false }, seed = st.seed;
+  const list = S.qmode === 'list';
+  const why = !s.autoplay ? 'Off. Turn it on to keep a song you play on its own going with similar songs.'
+    : s.repeat === 'all' ? 'Paused while Repeat all is on.'
+    : list && !s.autoplayLists ? 'This queue is a playlist, album or collection: it plays in order and stops at its end. (Settings › Playback › Continue after playlists and albums.)'
+    : seed ? `Similar to “${esc(seed.title)}” by ${esc(seed.artist || 'unknown artist')}${seed.genre ? ` · ${esc(seed.genre)}` : ''}` : 'Starts as soon as a song plays on its own.';
+  const note = !st.active ? '' : st.status === 'finding' ? '<div class="note">Finding similar songs…</div>'
+    : st.status === 'failed' && !autos.length ? `<div class="note">Couldn’t find a similar song yet (${esc(st.why || 'no match')}). Trying again shortly. <button class="btn sm" data-radio="retry">Try now</button></div>` : '';
   const sec = el(`<section class="block radio"><div class="block-head"><h2>${icon('sparkle')}Autoplay</h2><span class="faint" style="font-size:12px">${why}</span><div class="grow"></div>
     <button class="toggle ${s.autoplay ? 'on' : ''}" data-radio="toggle" role="switch" aria-checked="${!!s.autoplay}" aria-label="Autoplay"></button></div>
     ${autos.map((id, i) => { const x = S.tracks.get(id); return x ? `<div class="radio-row ${!S.net && needsNet(x) ? 'nonet' : ''}" data-ri="${i}">
-      <span class="chip">Radio</span><div class="grow"><b>${esc(x.title)}</b><small>${esc(x.artist || '')}</small></div>
+      <span class="chip">${i === 0 && base === S.qi + 1 ? 'Up next' : 'Radio'}</span><div class="grow"><b>${esc(x.title)}</b><small>${esc(x.artist || '')}</small></div>
       <button class="btn sm" data-radio="play">Play</button><button class="btn sm" data-radio="more">More like this</button>
       <button class="btn sm" data-radio="no">Not interested</button><button class="ib sm" data-radio="rm" title="Remove from queue" aria-label="Remove ${esc(x.title)} from queue">${icon('x')}</button></div>` : ''; }).join('')}
-    ${s.autoplay && t && !autos.length && s.repeat !== 'all' ? '<div class="note">Finding similar songs…</div>' : ''}</section>`);
+    ${note}</section>`);
   sec.addEventListener('click', e => {
     const a = e.target.closest('[data-radio]')?.dataset.radio; if (!a) return;
     if (a === 'toggle') { autoplaySet(!s.autoplay); rerender(); return; }
+    if (a === 'retry') { radioTick(); rerender(); return; }
     const i = +e.target.closest('[data-ri]').dataset.ri, id = autos[i];
     if (a === 'play') { S.qi = base + i; load(S.queue[S.qi]); rerender(); }
     if (a === 'more') moreLike(id).then(rerender);
@@ -1788,8 +1827,12 @@ function wireLyrics(box) {
   const manual = () => { userScrolledAt = performance.now(); };
   box.addEventListener('wheel', manual, { passive: true });
   box.addEventListener('touchmove', manual, { passive: true });
-  setTimeout(() => sc().addEventListener('keydown', e => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(e.key)) manual(); }), 0);
+  // the page's own scroller (#view) lives for the whole session: one listener for it below, never one per
+  // visit, or every Lyrics page ever shown stays in memory through that listener
+  setTimeout(() => { const s = sc(); if (s !== view) s.addEventListener('keydown', e => { if (SCROLL_KEYS.includes(e.key)) manual(); }); }, 0);
 }
+const SCROLL_KEYS = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'];
+view.addEventListener('keydown', e => { if (SCROLL_KEYS.includes(e.key) && view.querySelector('.lyr-box')) userScrolledAt = performance.now(); });
 function rerenderLyrics() {
   $$('.lyr-box').forEach(box => { box.innerHTML = lyricsHTML(); hydrate(box); });
   lastLine = -1;
@@ -1837,7 +1880,7 @@ document.addEventListener('click', e => {
   const d = Number(b.dataset.off), ms = d ? Math.max(-5000, Math.min(5000, (S.settings.lyricsOffset || 0) + d * 100)) : 0;
   set('lyricsOffset', ms); lastLine = -1; renderOffsetBadges();
 });
-let lyrRaf = 0, lastLine = -1, userScrolledAt = 0;
+let lyrRaf = 0, lyrTick = 0, lyrStep = null, lastLine = -1, userScrolledAt = 0;
 /** Where playback is, including a position restored at startup before the audio has loaded. */
 // One smooth clock for lyrics: the media clock can arrive in coarse steps, so between steps the
 // position is extrapolated from the last reading; any jump (seek, stall, drift over 60 ms) re-anchors.
@@ -1858,9 +1901,13 @@ function startLyricSync() {
   stopLyricSync();
   let lastStep = 0;
   const step = t => {
-    lyrRaf = requestAnimationFrame(step);
+    // an unseen window stops the loop outright; resumeLyricSync() restarts it when the window is back
+    lyrRaf = 0;
+    if (offScreen()) return;
+    // ~60 updates a second without asking for every vsync (see vizNext)
+    lyrTick = setTimeout(() => { lyrTick = 0; lyrRaf = requestAnimationFrame(step); }, 12);
     const d = S.lyr.data;
-    if (S.lyr.status !== 'ok' || !hasWords(d) || winMin) return;
+    if (S.lyr.status !== 'ok' || !hasWords(d)) return;
     // word fills at ~60 updates a second (every 3rd frame on a 180 Hz screen, so evenly spaced);
     // every frame at 180 Hz cost ~14% of a core for no visible gain
     if (t - lastStep < 15) return;
@@ -1898,9 +1945,11 @@ function startLyricSync() {
     }
     lastLine = i;
   };
+  lyrStep = step;
   lyrRaf = requestAnimationFrame(step);
 }
-function stopLyricSync() { cancelAnimationFrame(lyrRaf); lastLine = -1; }
+function stopLyricSync() { cancelAnimationFrame(lyrRaf); clearTimeout(lyrTick); lyrRaf = lyrTick = 0; lyrStep = null; lastLine = -1; }
+function resumeLyricSync() { if (lyrStep && !lyrRaf && !lyrTick && !offScreen()) lyrRaf = requestAnimationFrame(lyrStep); }
 /** End of a song: no word stays lit, and every lyrics view goes back to the top for the next one. */
 function resetLyricsView() {
   lastLine = -1; userScrolledAt = 0;
@@ -2075,8 +2124,9 @@ function wireStream(root, entry) {
     if (!act && e.detail < 2) return;
     try {
       if (act === 'play' || !act) {
-        const rows = await Promise.all(entry.rows.slice(0, 50).map(remoteRow));
-        playList(rows.map(x => x.id), Number(r.dataset.si));
+        // one search result plays on its own; autoplay picks what follows
+        const row = await remoteRow(tr);
+        playList([row.id], 0, 'song');
       } else {
         const row = await remoteRow(tr);
         if (act === 'next') playNext([row.id]);
@@ -2131,7 +2181,7 @@ VIEWS.search = () => {
   if (local) {
     if (show('songs') && r.songs.length) {
       sr.append(el(`<section class="block" style="margin-top:14px"><div class="block-head"><h2>${icon('music')}Songs in your library</h2><span class="faint">${r.songs.length}</span></div></section>`));
-      sr.append(songList(f === 'all' ? r.songs.slice(0, 8).map(t => t.id) : r.songs.map(t => t.id)));
+      sr.append(songList(f === 'all' ? r.songs.slice(0, 8).map(t => t.id) : r.songs.map(t => t.id), { single: true }));
     }
     if (show('artists') && r.artists.length) { const s = el(`<section class="block"><div class="block-head"><h2>Artists</h2></div><div class="${f === 'all' ? 'shelf' : 'grid'}">${r.artists.map(artistCard).join('')}</div></section>`); wireCards(s); sr.append(s); }
     if (show('albums') && r.albums.length) { const s = el(`<section class="block"><div class="block-head"><h2>Albums</h2></div><div class="${f === 'all' ? 'shelf' : 'grid'}">${r.albums.map(albumCard).join('')}</div></section>`); wireCards(s); sr.append(s); }
@@ -2244,7 +2294,7 @@ function wireJobs(root) {
     if (a === 'cancel') invoke('dl_cancel', { id });
     if (a === 'remove') invoke('dl_clear', { id }).then(() => { S.jobs.delete(id); rerender(); });
     if (a === 'folder' && j) invoke('reveal', { path: j.file }).catch(fail);
-    if (a === 'play' && j && S.tracks.has(j.lib_id)) playList([j.lib_id]);
+    if (a === 'play' && j && S.tracks.has(j.lib_id)) playList([j.lib_id], 0, 'song');
   });
 }
 VIEWS.downloads = () => {
@@ -2406,6 +2456,7 @@ VIEWS.settings = () => {
     ${row('Accent color', '', `<div class="swatches" role="radiogroup">${Object.entries(ACCENTS).map(([k, c]) => `<button class="swatch ${s.accent === k ? 'on' : ''}" data-accent="${k}" title="${k}" aria-label="Accent ${k}" role="radio" aria-checked="${s.accent === k}" style="background:${c}"></button>`).join('')}</div>`)}
     ${row('Navigation', 'Where the Home, Search, Library, Queue and Lyrics buttons sit', seg('data-navpos', s.navPos, NAV_POS))}
     ${row('Animations', 'Transitions, artwork motion and smooth lyric scrolling. Windows’ “reduce motion” setting also turns them down.', tg('animations'))}
+    ${row('Snowfall', 'A few soft snowflakes drifting over the window. Pauses when Frost is hidden; off with Animations or Windows’ reduce motion.', tg('snow'))}
     ${row('Compact mode', 'Tighter rows and smaller artwork', tg('compact'))}
     ${row('Dynamic background', 'Tint the window with colours from the current artwork', tg('dynamicBg'))}
     ${row('Show the player panel', 'Off: a compact player bar sits at the bottom instead', `<button class="toggle ${!s.playerCollapsed ? 'on' : ''}" data-panel role="switch" aria-checked="${!s.playerCollapsed}" aria-label="Player panel"></button>`)}
@@ -2443,7 +2494,8 @@ VIEWS.settings = () => {
     ${row('Playback speed', '', `<select class="field" data-speed aria-label="Playback speed">${[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(v => `<option value="${v}" ${s.speed === v ? 'selected' : ''}>${v}×</option>`).join('')}</select>`)}
     ${row('Shuffle', 'Remembered between launches', tg('shuffle'))}
     ${row('Repeat', '', seg('data-repeat', s.repeat, [['off', 'Off'], ['all', 'All'], ['one', 'One']]))}
-    ${row('Autoplay', 'When your queue ends, keep playing songs similar to the one you started with. Never the same song again, and you can see and change what’s coming in the queue. Off while Repeat all is on.', tg('autoplay'))}
+    ${row('Autoplay', 'A song you play on its own (from search, Discover or Home) keeps going with similar songs, mostly from the same genre. Songs you queue always come first. Off while Repeat all is on.', tg('autoplay'))}
+    ${row('Continue after playlists and albums', 'When a playlist, album or Liked songs ends, keep playing similar songs. Off: playback stops at the end of the collection.', tg('autoplayLists'))}
     ${row('Audio output', 'Where sound plays', `<select class="field" data-sink style="max-width:260px" aria-label="Audio output"><option value="">System default</option></select>`)}
   </div>
   <div class="glass set-group" data-agroup><h3>Advanced Audio</h3>
@@ -2516,6 +2568,7 @@ VIEWS.settings = () => {
       if (k === 'miniEnabled' && !s.miniEnabled && miniOpen) T.event.emitTo('mini', 'mini-close', true).catch(() => {});
       if (k.startsWith('mini')) miniChanged();
       if (k === 'autoplay') autoplaySet(s.autoplay);
+      if (k === 'autoplayLists' && typeof radioTick === 'function') radioTick();
       applyAppearance(); sendMini(); return;
     }
     const pn = e.target.closest('[data-panel]');
@@ -2644,7 +2697,7 @@ function pickSuggest(i) {
   if (!it) return;
   closeSuggest();
   if (it.kind === 'q') runSearch(it.q);
-  if (it.kind === 'track') { addHistory(q.value); playList([it.id]); }
+  if (it.kind === 'track') { addHistory(q.value); playList([it.id], 0, 'song'); }
   if (it.kind === 'artist') go('artist', it.key);
   if (it.kind === 'album') go('album', it.key);
   if (it.kind !== 'q') q.blur();
@@ -2848,7 +2901,7 @@ function wireChrome() {
   T.event.listen('import', e => updateMatchProgress(e.payload.done, e.payload.total));
 }
 function saveQueueNow() {
-  invoke('state_set', { key: 'queue', value: JSON.stringify({ ids: S.queue, auto: S.queue.filter(id => S.auto.has(id)), qi: S.qi, pos: audio.src ? audio.currentTime : S.pendingStart }) }).catch(() => {});
+  invoke('state_set', { key: 'queue', value: JSON.stringify({ ids: S.queue, auto: S.queue.filter(id => S.auto.has(id)), manual: S.queue.filter(id => S.manual.has(id)), mode: S.qmode, qi: S.qi, pos: audio.src ? audio.currentTime : S.pendingStart }) }).catch(() => {});
 }
 
 /** Real startup steps drive the loading screen; it leaves as soon as the library is ready. */
@@ -2897,6 +2950,9 @@ async function init() {
         const curId = qs.ids[qs.qi];
         S.queue = qs.ids.filter(id => S.tracks.has(id));
         S.auto = new Set((qs.auto || []).filter(id => S.queue.includes(id)));
+        S.manual = new Set((qs.manual || []).filter(id => S.queue.includes(id)));
+        // queues saved before 2.9 had no mode: one autoplay entry means it was a single song
+        S.qmode = qs.mode === 'song' || qs.mode === 'list' ? qs.mode : S.auto.size ? 'song' : 'list';
         S.qi = S.queue.indexOf(curId);
         if (S.qi < 0 && S.queue.length) S.qi = 0;
         S.pendingStart = S.qi >= 0 && S.queue[S.qi] === curId ? Number(qs.pos) || 0 : 0;
@@ -2918,11 +2974,14 @@ async function init() {
   checkNet();
   if (S.settings.autoUpdate) setTimeout(() => checkUpdate(true), 12000);
   if (S.settings.startMax) T.window.getCurrentWindow().maximize().catch(() => {});
-  { const mw = T.window.getCurrentWindow(); mw.onResized(async () => {
+  // one place decides whether the window can be seen: the visualizer, word-synced lyrics and snowfall all ask offScreen()
+  { const mw = T.window.getCurrentWindow(), onWin = async () => {
     const was = winMin; winMin = await mw.isMinimized().catch(() => false);
+    winHidden = !(await mw.isVisible().catch(() => true));
     if (winMin && !was && S.settings.miniOnMinimize && S.settings.miniEnabled && !miniOpen && cur() && !audio.paused) { miniAuto = true; openMini(true).catch(() => { miniAuto = false; }); }
     if (!winMin && was && miniAuto && miniOpen) { miniAuto = false; T.event.emitTo('mini', 'mini-close', true).catch(() => {}); }
-    if (!winMin) vizKick();
-  }).catch(() => {}); }
+    if (!offScreen()) { vizKick(); resumeLyricSync(); }
+    if (typeof snowSync === 'function') snowSync();
+  }; mw.onResized(onWin).catch(() => {}); mw.onFocusChanged(onWin).catch(() => {}); }
   if (S.settings.autoScan && S.settings.musicDirs.length) scan(S.settings.musicDirs, true);
 }

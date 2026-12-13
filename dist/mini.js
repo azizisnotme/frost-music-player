@@ -91,8 +91,9 @@ function loop() {
   if (raf) return;
   const frame = now => {
     raf = 0;
-    // 30 fps is plenty for a progress bar and the visualizer, and halves the compositing work
-    if (now - last < 31) { raf = requestAnimationFrame(frame); return; }
+    // 30 fps is plenty for a progress bar and the visualizer. The next animation frame is asked for only
+    // when it is due: asking every vsync kept the render pipeline at the screen's rate (raf is a flag here)
+    if (now - last < 31) { raf = setTimeout(() => { raf = requestAnimationFrame(frame); }, 31 - (now - last)); return; }
     last = now;
     progress();
     const vizOn = st && st.viz && showViz;
@@ -107,7 +108,7 @@ function loop() {
       if (round()) FrostViz.draw($('#vizart'), { ...o, mode: st.vizMode, art: st.art, label: st.label, sub: st.sub, rpm: st.rpm, light: st.light, shadow: st.shadow, bg: 'none', size: 1 });
       else FrostViz.draw($('#viz'), { ...o, mode: st.vizMode === 'art' ? 'ambient' : st.vizMode });
     }
-    if (st && (st.playing || seeking >= 0)) raf = requestAnimationFrame(frame);   // paused: render() draws the one still frame
+    if (st && (st.playing || seeking >= 0)) raf = setTimeout(() => { raf = requestAnimationFrame(frame); }, 28);   // paused: render() draws the one still frame
   };
   raf = requestAnimationFrame(frame);
 }

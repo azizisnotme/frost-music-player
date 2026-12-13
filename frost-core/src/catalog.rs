@@ -1,5 +1,5 @@
 //! Public catalogue data: Deezer's open API (charts, genres, artists, albums, playlists, search)
-//! and Apple's RSS charts (top songs and albums per country). Both are keyless and documented for
+//! Apple's RSS charts (top songs and albums per country) and the iTunes Search API (song genres). Both are keyless and documented for
 //! third-party use. Requests go through Rust so they are cached and only these hosts are reachable.
 
 use crate::cache::Cache;
@@ -7,9 +7,11 @@ use anyhow::{anyhow, Result};
 use serde_json::Value;
 use std::time::Duration;
 
-const ALLOWED: [&str; 2] = [
+const ALLOWED: [&str; 3] = [
     "https://api.deezer.com/",
     "https://rss.marketingtools.apple.com/api/v2/",
+    // Apple's public iTunes Search API: a song's genre when Deezer doesn't carry the song
+    "https://itunes.apple.com/search?",
 ];
 
 pub fn allowed(url: &str) -> bool {

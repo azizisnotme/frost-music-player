@@ -38,8 +38,9 @@ function resolveCat(t) {
       if (m.status === 'local' && m.lib_id != null) { if (!S.tracks.has(m.lib_id)) await reloadLibrary(); return m.lib_id; }
       if (m.status === 'stream' && m.track) {
         // a confident match keeps the catalogue's clean title and square cover
+        // (an upload with no artist of its own keeps the artist it was matched against)
         const sure = m.confidence >= 0.8;
-        const row = await remoteRow({ ...m.track, title: sure ? t.title : m.track.title, artist: sure ? t.artist : m.track.artist, thumb: sure && t.art ? artSize(t.art, 1000) : m.track.thumb });
+        const row = await remoteRow({ ...m.track, title: sure ? t.title : m.track.title, artist: sure ? t.artist : (m.track.artist || t.artist), thumb: sure && t.art ? artSize(t.art, 1000) : m.track.thumb });
         return row.id;
       }
       return null;
@@ -53,12 +54,15 @@ function limiter(n) {
   return fn => new Promise((res, rej) => { waiting.push([fn, res, rej]); next(); });
 }
 let catToken = 0;
-async function playCatalog(list, i = 0) {
+/** Plays catalogue songs. mode 'song' (a song picked from a chart, search or Discover): that song alone, and
+ *  autoplay follows it. mode 'list' (an album or playlist): its songs in order, as a collection. */
+async function playCatalog(list, i = 0, mode = 'song') {
   if (!list.length) return;
   const token = ++catToken;
   progress(0.15);
   let j = i, id = null;
-  for (; j < list.length && j < i + 4; j++) {
+  // a single song is that song or nothing; a collection may start at the next playable one
+  for (; j < list.length && j < i + (mode === 'list' ? 4 : 1); j++) {
     id = await resolveCat(list[j]).catch(() => null);
     if (token !== catToken) return;
     if (id != null) break;
@@ -66,15 +70,16 @@ async function playCatalog(list, i = 0) {
   }
   progress(null);
   if (id == null) return;
-  playList([id], 0);
-  // the rest of the list joins the queue in order as each one is found
+  playList([id], 0, mode);
+  if (mode !== 'list') return;
+  // the rest of the collection joins the queue in order as each one is found
   const lim = limiter(3);
   const rest = list.slice(j + 1, j + 51).map(t => lim(() => resolveCat(t)));
   for (const pr of rest) {
     const rid = await pr.catch(() => null);
     if (token !== catToken || !S.queue.includes(id)) return;
     if (rid != null && !S.queue.includes(rid)) {
-      // before autoplay's songs, which stay at the end
+      // in order at the collection's end: after the songs you queued, before anything autoplay added
       const k = S.queue.findIndex((q, j) => j > S.qi && S.auto.has(q));
       S.queue.splice(k < 0 ? S.queue.length : k, 0, rid); saveQueue(); rerenderLists();
     }
@@ -90,8 +95,8 @@ async function resolveAll(list, verb) {
   return ok;
 }
 async function catAction(list, act, x, y) {
-  if (act === 'play') return playCatalog(list, 0);
-  if (act === 'shuffle') return playCatalog(shuffleArr(list.slice()), 0);
+  if (act === 'play') return playCatalog(list, 0, 'list');
+  if (act === 'shuffle') return playCatalog(shuffleArr(list.slice()), 0, 'list');
   const ids = await resolveAll(list, act === 'playlist' ? 'the playlist' : act === 'like' ? 'Liked songs' : 'the queue');
   if (!ids.length) return;
   if (act === 'queue') addToQueue(ids);
@@ -118,7 +123,7 @@ function catRows(list, o = {}) {
     const i = Number(r.dataset.i), t = list[i], a = e.target.closest('[data-a]')?.dataset.a;
     if (a === 'like') { catAction([t], 'like'); e.target.closest('.ib').classList.add('on', 'heart-pop'); return; }
     if (a === 'more') { const b = e.target.closest('.ib').getBoundingClientRect(); catTrackMenu(b.left - 170, b.bottom + 4, list, i); return; }
-    if (a === 'play' || e.detail === 2 || o.singleClick !== false) playCatalog(list, i);
+    if (a === 'play' || e.detail === 2 || o.singleClick !== false) playCatalog(list, i, o.list ? 'list' : 'song');
   });
   root.addEventListener('contextmenu', e => { const r = e.target.closest('.cr'); if (!r) return; e.preventDefault(); catTrackMenu(e.clientX, e.clientY, list, Number(r.dataset.i)); });
   return root;
@@ -126,7 +131,7 @@ function catRows(list, o = {}) {
 function catTrackMenu(x, y, list, i) {
   const t = list[i];
   const items = [
-    { icon: 'play', text: 'Play', run: () => playCatalog(list, i) },
+    { icon: 'play', text: 'Play', run: () => playCatalog(list, i, 'song') },
     { icon: 'playnext', text: 'Play next', run: () => catAction([t], 'next') },
     { icon: 'addq', text: 'Add to queue', run: () => catAction([t], 'queue') },
     { icon: 'plus', text: 'Add to playlist…', run: () => catAction([t], 'playlist', x, y) },
@@ -162,9 +167,9 @@ function wireCat(root, apple = []) {
   const open = async (kind, id, play) => {
     try {
       if (kind === 'apple') { const x = apple.find(a => String(a.id) === id); const did = x && await appleAlbumId(x); if (!did) { toast('That album is not in the Deezer catalogue', true); return; } kind = 'album'; id = did; }
-      if (kind === 'album') play ? playCatalog(await albumTracks(id)) : go('calbum', Number(id));
+      if (kind === 'album') play ? playCatalog(await albumTracks(id), 0, 'list') : go('calbum', Number(id));
       if (kind === 'artist') go('cartist', Number(id));
-      if (kind === 'playlist') play ? playCatalog(await playlistTracks(id)) : go('cplaylist', Number(id));
+      if (kind === 'playlist') play ? playCatalog(await playlistTracks(id), 0, 'list') : go('cplaylist', Number(id));
       if (kind === 'genre') go('genre', Number(id));
     } catch (e) { fail(e); }
   };
@@ -232,16 +237,36 @@ async function dzArtistByName(name) {
 }
 
 // ---------------------------------------------------------------- Discover page
-/** The browse feed under Explore when no search is typed: charts, genres, picks and recommendations. */
+/** The browse feed under Explore when no search is typed: the most popular songs, charts, genres and recommendations. */
 function discoverFeed(dr) {
-  // 1. featured
-  dr.append(lazySection("Editors' picks", 'sparkle', 'Albums Deezer’s editorial team is featuring right now. The same for everyone, not based on your listening.', async () => {
-    const r = await cat('editorial/0/selection?limit=12'); const list = r.data || [];
+  // 1. most popular: Deezer's overall chart in its own order, plus your own most-played songs (real counts only)
+  dr.append(lazySection('Most popular', 'trend', 'Deezer’s overall chart right now, in its order', async () => {
+    const r = await cat('chart/0/tracks?limit=50'); const list = (r.data || []).map(dzT);
     if (!list.length) return null;
     const f = list[0];
-    const n = el(`<div class="featured"><div class="feat-hero ccard" data-ck="album" data-id="${f.id}"><div class="fh-art">${imgTag(f.cover_xl || f.cover_big, 1000)}</div><div class="fh-info"><span class="kind">Featured album</span><h2>${esc(f.title)}</h2><div class="muted">${esc(f.artist?.name || '')}</div><div class="actions"><button class="btn primary" data-play="1">${icon('play')}Play</button><span class="faint">Picked by Deezer's editors</span></div></div><div class="fh-bg" style="background-image:url('${esc(artSize(f.cover_xl || f.cover_big, 300))}')"></div></div>
-      <div class="feat-side">${list.slice(1, 7).map(a => catCard('album', a)).join('')}</div></div>`);
-    wireCat(n); return n;
+    const card = (t, i) => `<div class="pop-card" data-i="${i}"><div class="pop-art">${t.art ? imgTag(t.art, 500) : icon('music')}<span class="pop-n">${i + 1}</span><button class="crp" data-a="play" title="Play" aria-label="Play ${esc(t.title)}">${icon('play')}</button></div>
+      <div class="pop-t">${esc(t.title)}${expl(t)}</div><div class="pop-a">${t.artistId ? `<a data-artist="${t.artistId}">${esc(t.artist)}</a>` : esc(t.artist)}</div></div>`;
+    const n = el(`<div class="popular"><div class="pop-hero" data-i="0"><div class="ph-art">${imgTag(f.art, 1000)}</div>
+      <div class="ph-info"><span class="kind">No. 1 on Deezer right now</span><h2>${esc(f.title)}${expl(f)}</h2><div class="muted">${f.artistId ? `<a class="link" data-artist="${f.artistId}">${esc(f.artist)}</a>` : esc(f.artist)}${f.album ? ` · ${esc(f.album)}` : ''}</div>
+      <div class="actions"><button class="btn primary" data-a="play">${icon('play')}Play</button><button class="btn" data-a="all">${icon('queue')}Play the chart</button></div></div>
+      <div class="ph-bg" style="background-image:url('${esc(artSize(f.art, 300))}')"></div></div>
+      <div class="pop-grid">${list.slice(1, 13).map((t, k) => card(t, k + 1)).join('')}</div></div>`);
+    n.addEventListener('click', e => {
+      const ar = e.target.closest('[data-artist]'); if (ar) { go('cartist', Number(ar.dataset.artist)); return; }
+      const a = e.target.closest('[data-a]')?.dataset.a;
+      if (a === 'all') { playCatalog(list, 0, 'list'); return; }
+      const c = e.target.closest('[data-i]'); if (!c) return;
+      if (a === 'play' || e.target.closest('.pop-art, .ph-art') || e.detail === 2) playCatalog(list, Number(c.dataset.i), 'song');
+    });
+    n.addEventListener('contextmenu', e => { const c = e.target.closest('[data-i]'); if (!c) return; e.preventDefault(); catTrackMenu(e.clientX, e.clientY, list, Number(c.dataset.i)); });
+    const mine = S.all.filter(t => t.plays > 0).sort((a, b) => b.plays - a.plays).slice(0, 8);
+    if (mine.length) {
+      const m = el(`<div class="pop-mine"><h3>Your most played</h3><div class="pop-mine-row">${mine.map(t => `<button class="pm" data-id="${t.id}" title="Play ${esc(t.title)}">
+        <span class="pm-art">${artOf(t) ? `<img src="${esc(artSize(artOf(t), 120))}" alt="" loading="lazy">` : icon('music')}</span><span class="pm-tx"><b>${esc(t.title)}</b><small>${esc(t.artist || '')} · ${plural(t.plays, 'play')}</small></span></button>`).join('')}</div></div>`);
+      m.addEventListener('click', e => { const b = e.target.closest('[data-id]'); if (b) playList([Number(b.dataset.id)], 0, 'song'); });
+      n.append(m);
+    }
+    return { node: n, acts: actsFor(list) };
   }));
   // 2. trending worldwide
   dr.append(lazySection('Trending worldwide', 'globe', "Deezer's Top Worldwide chart", async () => {
@@ -378,7 +403,7 @@ VIEWS.calbum = id => catPage(async () => {
     sub: `<a class="link" data-ca="artist">${esc(a.artist?.name || '')}</a>${date ? ` · ${esc(date)}` : ''} · ${plural(list.length, 'song')} · ${fmtLong(total)}${a.explicit_lyrics ? ' · <span class="exp">E</span>' : ''}`,
     actions: heroActs(list, `<button class="btn" data-ca="library">${icon('heart')}Add to library</button><button class="btn" data-ca="import">${icon('import')}Save as playlist</button>`) })}</div>`);
   wireHeroActs(head, list, { url: `https://www.deezer.com/album/${id}`, artistId: a.artist?.id });
-  const rows = catRows(list, { rank: false, album: false });
+  const rows = catRows(list, { rank: false, album: false, list: true });
   const foot = el(`<p class="faint attribution">${a.label ? `${esc(a.label)} · ` : ''}${(a.genres?.data || []).map(g => esc(g.name)).join(', ')}${a.genres?.data?.length ? ' · ' : ''}Data from Deezer</p>`);
   const more = a.artist?.id ? lazySection(`More by ${a.artist.name}`, 'disc', 'Deezer', async () => {
     const r = await cat(`artist/${a.artist.id}/albums?limit=30`); const l = (r.data || []).filter(x => x.id !== Number(id));
@@ -419,7 +444,7 @@ VIEWS.cplaylist = id => catPage(async () => {
     actions: heroActs(list, `<button class="btn" data-ca="import">${icon('import')}Import to Frost</button>`) })}</div>`);
   wireHeroActs(head, list, { url: `https://www.deezer.com/playlist/${id}` });
   if (pl.description) head.append(el(`<p class="muted" style="max-width:720px;margin-top:-6px">${esc(pl.description)}</p>`));
-  return [head, catRows(list), el('<p class="faint attribution">Data from Deezer</p>')];
+  return [head, catRows(list, { list: true }), el('<p class="faint attribution">Data from Deezer</p>')];
 });
 
 VIEWS.genre = id => catPage(async () => {
