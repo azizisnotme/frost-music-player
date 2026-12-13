@@ -8,8 +8,7 @@
 (function () {
   let cv = null, ctx = null, raf = 0, tick = 0, last = 0, w = 0, h = 0;
   const flakes = [];
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  const wanted = () => !!S.settings && S.settings.snow !== false && S.settings.animations !== false && !reduced.matches && !offScreen();   // offScreen(): minimised or hidden (app.js)
+  const wanted = () => !!S.settings && S.settings.snow !== false && S.settings.animations !== false && !reduceMotion() && !offScreen();   // reduceMotion(), offScreen(): app.js
   function flake(anywhere) {
     const r = 0.6 + Math.random() ** 2 * 2.1;
     return { x: Math.random() * w, y: anywhere ? Math.random() * h : -6, r, vy: 9 + r * 8, vx: (Math.random() - 0.5) * 6, ph: Math.random() * 6.283, a: 0.22 + Math.random() * 0.42 };
@@ -19,7 +18,8 @@
     w = innerWidth; h = innerHeight;
     cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const n = Math.min(60, Math.round((w * h) / 38000));
+    // Snowfall intensity scales the count (at most 120 flakes at 200 %)
+    const k = Math.max(0.1, Math.min(2, S.settings.snowK ?? 1)), n = Math.min(Math.round(60 * k), Math.round((w * h) / 38000 * k));
     while (flakes.length < n) flakes.push(flake(true));
     flakes.length = n;
   }
@@ -28,7 +28,7 @@
   function frame(t) {
     raf = 0;
     tick = setTimeout(() => { tick = 0; raf = requestAnimationFrame(frame); }, 47);
-    const dt = Math.min(0.1, (t - last) / 1000); last = t;
+    const dt = Math.min(0.1, (t - last) / 1000) * Math.max(0.2, S.settings.animK ?? 1); last = t;   // Animation intensity: drift speed
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = document.documentElement.classList.contains('light') ? '#7c9fd0' : '#e6f6ff';
     for (const f of flakes) {
@@ -39,8 +39,9 @@
       ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, 6.283); ctx.fill();
     }
   }
-  function snowSync() {
+  function snowSync(resize) {
     const on = wanted();
+    if (resize === true && cv) size();
     if (on && !cv) {
       cv = document.createElement('canvas'); cv.id = 'snow'; cv.setAttribute('aria-hidden', 'true');
       document.body.append(cv); ctx = cv.getContext('2d'); size();
@@ -50,6 +51,6 @@
     if (on && !raf && !tick) { last = performance.now(); raf = requestAnimationFrame(frame); }
     if (!on && (raf || tick)) { cancelAnimationFrame(raf); clearTimeout(tick); raf = tick = 0; ctx.clearRect(0, 0, w, h); }
   }
-  document.addEventListener('visibilitychange', snowSync);
+  document.addEventListener('visibilitychange', () => snowSync());
   globalThis.snowSync = snowSync;
 })();

@@ -123,6 +123,13 @@ const DEF = {
   dspEq: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   // when the queue runs out, keep playing similar songs (dist/radio.js)
   autoplay: true, autoplayLists: false,
+  // look: base palette (or 'custom' with the two colours below), colours from the playing song's cover,
+  // and how strong the tint, glow, colour, frosted glass, snowfall and decorative motion are (1 = default)
+  palette: 'frost', dynColors: true, accentCustom: '#7dd3fc', accent2Custom: '#a78bfa',
+  tintK: 1, glowK: 1, satK: 1, glassK: 1, bgFx: true, snowK: 1, animK: 1, motion: 'system',
+  // visualizer look: colour source, backdrop, glow, response per range, particles, size, placement
+  vizColor: 'album', vizBgA: 0.5, vizGlow: 1, vizBass: 1, vizMid: 1, vizTreble: 1, vizParticles: 1, vizScale: 1,
+  vizAlign: 'bottom', vizFull: 'show',
 };
 const S = {
   settings: { ...DEF },
@@ -194,13 +201,78 @@ function applyAppearance() {
   const r = document.documentElement, s = S.settings;
   r.classList.toggle('light', s.theme === 'light');
   r.classList.toggle('compact', !!s.compact);
-  r.classList.toggle('no-anim', !s.animations || matchMedia('(prefers-reduced-motion: reduce)').matches);
+  r.classList.toggle('no-anim', !s.animations || reduceMotion());
+  r.classList.toggle('no-bgfx', !s.bgFx);
   r.dataset.nav = s.navPos || 'top';
   // the navigation buttons move to where the user wants them: header, a side rail, or the bottom bar
   const tabs = $('#tabs'), where = { side: $('#main'), bottom: $('#bottom') }[s.navPos] || $('#top');
   if (tabs.parentElement !== where) where.prepend(tabs);
   r.dataset.accent = s.accent;
+  applyTheme();
   if (typeof snowSync === 'function') snowSync();
+}
+
+// ---------------------------------------------------------------- theme: palettes, song colours, intensities
+// The midnight-navy surfaces never change; the accents (buttons, highlights, glow, tint, visualizer) come
+// from the chosen palette or, with song colours on, from the playing song's cover. Colours are kept in a
+// band that stays readable on navy (or on the light theme), and change with a CSS transition.
+const PALETTES = {
+  frost: { name: 'Frost Blue', a: '#7dd3fc', b: '#a78bfa' },
+  arctic: { name: 'Arctic Cyan', a: '#67e8f9', b: '#38bdf8' },
+  aurora: { name: 'Aurora Purple', a: '#c4b5fd', b: '#f0abfc' },
+  midnight: { name: 'Midnight', a: '#9db0ff', b: '#7b88e6' },
+  glacier: { name: 'Glacier', a: '#b9e6f6', b: '#93b9d8' },
+  borealis: { name: 'Aurora Borealis', a: '#5eead4', b: '#a78bfa' },
+};
+const VIZ_SCHEMES = { ice: { a: '#bfe9ff', b: '#7dd3fc' }, aurora: { a: '#5eead4', b: '#c084fc' } };
+const reduceMotion = () => S.settings.motion === 'reduce' || (S.settings.motion !== 'full' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+let songPal = null, palToken = 0;
+const FC = FrostArt.color;
+const mixRgb = (x, y, t) => x.map((v, i) => v + (y[i] - v) * t);
+// one accent colour, kept in a readable lightness band and scaled by the colour-saturation setting
+function tuneColor(c, light, minL, maxL) {
+  const [h, sat, l] = FC.hsl(c), k = S.settings.satK;
+  const s2 = Math.max(0, Math.min(1, Math.min(0.82, sat) * k));
+  return FC.rgb([h, s2, light ? Math.max(0.3, Math.min(0.44, l)) : Math.max(minL, Math.min(maxL, l))]);
+}
+function basePalette() {
+  const s = S.settings;
+  return s.palette === 'custom' ? { a: s.accentCustom, b: s.accent2Custom } : PALETTES[s.palette] || PALETTES.frost;
+}
+function themeColors(useSong = true) {
+  const light = S.settings.theme === 'light', src = useSong && S.settings.dynColors && songPal ? songPal : basePalette();
+  const a = tuneColor(FC.parse(src.a) || [125, 211, 252], light, 0.66, 0.8), b = tuneColor(FC.parse(src.b) || [167, 139, 250], light, 0.62, 0.78);
+  return { a, b, c: light ? mixRgb(a, [255, 255, 255], 0.35) : mixRgb(a, [255, 255, 255], 0.62) };
+}
+function vizColorsFor(p) {
+  const m = S.settings.vizColor;
+  if (m === 'theme') return themeColors(false);
+  if (VIZ_SCHEMES[m]) { const v = VIZ_SCHEMES[m], a = FC.parse(v.a), b = FC.parse(v.b); return { a, b, c: mixRgb(a, [255, 255, 255], 0.6) }; }
+  return p;
+}
+// the visualizer blends to new colours over the same time as the page (1.1 s)
+let vizPal = { from: null, to: null, t0: 0 };
+const easeOut = x => 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3);
+function vizColorsNow(now) {
+  const { from, to, t0 } = vizPal;
+  if (!to) return null;
+  const k = easeOut((now - t0) / 1100);
+  return k >= 1 || !from ? to : { a: mixRgb(from.a, to.a, k), b: mixRgb(from.b, to.b, k), c: mixRgb(from.c, to.c, k) };
+}
+function applyTheme() {
+  const st = document.documentElement.style, s = S.settings, p = themeColors(), now = performance.now();
+  st.setProperty('--accent', FC.hex(p.a)); st.setProperty('--accent-2', FC.hex(p.b)); st.setProperty('--accent-3', FC.hex(p.c));
+  st.setProperty('--viz-a', FC.hex(p.a)); st.setProperty('--viz-b', FC.hex(p.b));
+  st.setProperty('--glow', `rgba(${p.a.map(Math.round).join(',')},${Math.min(0.8, 0.35 * s.glowK).toFixed(3)})`);
+  st.setProperty('--tint-c', FC.hex(p.a)); st.setProperty('--tint-k', String(s.tintK));
+  st.setProperty('--glass-k', String(s.glassK)); st.setProperty('--glow-k', String(s.glowK));
+  st.setProperty('--dyn', p.a.map(Math.round).join(', '));
+  // text on an accent button: dark ink on a light accent, white on a dark one
+  st.setProperty('--accent-ink', FC.contrast(p.a, [4, 17, 29]) >= 4.5 ? '#04111d' : '#ffffff');
+  const vp = vizColorsFor(p), cur0 = vizColorsNow(now);
+  if (!vizPal.to || ['a', 'b', 'c'].some(k => vp[k].some((v, i) => Math.abs(v - vizPal.to[k][i]) > 0.5))) vizPal = { from: cur0 || vp, to: vp, t0: now };
+  if (typeof vizKick === 'function') vizKick();
+  if (typeof sendMini === 'function') sendMini();
 }
 
 // ---------------------------------------------------------------- library data
@@ -715,27 +787,35 @@ function vizFrame(now) {
   let e = null;
   if (!offScreen() && vizTargets.size) {
     const s = S.settings, t = cur(), art = t ? artOf(t) : '';
-    const o = {
-      intensity: s.vizIntensity, speed: s.vizSpeed, freq: freqBuf, wave: waveBuf, t: now, dpr: Math.min(q.dpr, devicePixelRatio || 1),
-      art: art ? artSize(art, 600) : '', label: t ? (t.artist || t.title) : '', sub: t && t.artist ? t.title : '', playing,
-      rpm: s.vinylRpm, size: s.vinylSize, light: s.vinylLight, bg: s.vinylBg, shadow: s.vinylShadow,
-      progress: audio.duration > 0 ? audio.currentTime / audio.duration : 0,
-    };
+    const o = vizOpts(now, playing, q);
+    o.art = art ? artSize(art, 600) : ''; o.label = t ? (t.artist || t.title) : ''; o.sub = t && t.artist ? t.title : '';
+    o.progress = audio.duration > 0 ? audio.currentTime / audio.duration : 0;
     for (const c of vizTargets) {
       const mode = c.dataset.mode || s.vizMode, cam = cam3d(c, mode, now);
-      e = FrostViz.draw(c, { ...o, mode, size: c.dataset.mode ? 0.92 : o.size, camYaw: cam.yaw, camTilt: cam.tilt });
+      e = FrostViz.draw(c, { ...o, mode, size: c.dataset.mode ? 0.92 : o.size, camYaw: cam.yaw, camTilt: cam.tilt, bgA: c.classList.contains('field') || c.classList.contains('backdrop') ? o.bgA * 0.8 : o.bgA });
     }
   }
   // set on the pulsing elements only: a variable on :root restyles the whole document every frame
-  if (e) { const v = (e.bass * S.settings.vizIntensity).toFixed(3); document.querySelectorAll('.pulse').forEach(n => n.style.setProperty('--pulse', v)); }
-  if (e) { const g = (0.3 + Math.min(1, e.bass * S.settings.vizIntensity) * 0.7).toFixed(3); document.querySelectorAll('.beat-glow').forEach(n => { n.style.opacity = g; }); }
+  // the glow behind the lyrics breathes with the bass, as strongly as the animation-intensity setting allows
+  if (e) { const k = Math.min(1.5, S.settings.animK), g = (0.3 + Math.min(1, e.bass * S.settings.vizIntensity) * 0.7 * k).toFixed(3); document.querySelectorAll('.beat-glow').forEach(n => { n.style.opacity = g; }); }
   if (miniOpen && miniViz && now - lastVizSend > 33) {
     lastVizSend = now;
     const f = FrostViz.bins(freqBuf, 48), w = [];
     for (let i = 0; i < 64; i++) w.push(waveBuf[Math.floor(i * waveBuf.length / 64)]);
     T.event.emitTo('mini', 'mini-viz', { f: Array.from(f, x => Math.round(x * 255)), w }).catch(() => {});
   }
-  if (playing || vizIdle < 30) vizRaf = vizNext();
+  // after a pause, keep drawing a little longer so every style settles to rest instead of freezing mid-motion
+  if (playing || vizIdle < 75) vizRaf = vizNext();
+}
+// everything a style needs besides the audio: shared by every canvas, the settings preview and the mini player
+function vizOpts(now, playing, q) {
+  const s = S.settings;
+  return {
+    intensity: s.vizIntensity, speed: s.vizSpeed, freq: freqBuf, wave: waveBuf, t: now, dpr: Math.min(q.dpr, devicePixelRatio || 1), playing,
+    colors: vizColorsNow(now), bass: s.vizBass, mid: s.vizMid, treble: s.vizTreble, glow: s.vizGlow, scale: s.vizScale,
+    particles: s.vizParticles * (q.fps < 30 ? 0.6 : 1), bgA: s.vizBgA, align: s.vizAlign, calm: reduceMotion(),
+    rpm: s.vinylRpm, size: s.vinylSize, light: s.vinylLight, bg: s.vinylBg, shadow: s.vinylShadow,
+  };
 }
 // ---------------------------------------------------------------- 3D vinyl camera
 // The record keeps spinning inside the canvas; the camera is a CSS 3D transform on the canvas itself, so the
@@ -806,53 +886,33 @@ document.addEventListener('keydown', e => {
   else if (e.key === '0' || e.key === 'Home') { e.preventDefault(); e.stopPropagation(); camReset(); }
 }, true);
 
+const vizKind = () => FrostViz.KIND[FrostViz.modeOf(S.settings.vizMode)];
+// the style changed: places that are open now rebuild their canvas (the kind of place may differ)
+function vizRelayout() {
+  if (!$('#mini-x').hidden) toggleMiniX(true);
+  if ($('#lyr-full')) fillLfViz($('#lyr-full'));
+  if (['now', 'lyrics'].includes(S.route.v)) rerender();
+}
 function vizCanvas(mode, cls = '') {
   const c = el(`<canvas class="viz ${cls}" ${mode ? `data-mode="${mode}"` : ''}></canvas>`);
   if (S.settings.viz) { vizTargets.add(c); requestAnimationFrame(vizKick); }
   return c;
 }
 
-// ---------------------------------------------------------------- dynamic colour from the artwork
-const colorCache = new Map();
-function artColor(url) {
-  if (colorCache.has(url)) return colorCache.get(url);
-  const p = new Promise(res => {
-    const im = new Image();
-    im.crossOrigin = 'anonymous';
-    im.onload = () => {
-      try {
-        const c = document.createElement('canvas'); c.width = c.height = 24;
-        const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0, 24, 24);
-        const d = g.getImageData(0, 0, 24, 24).data;
-        let r = 0, gg = 0, b = 0, n = 0;
-        for (let i = 0; i < d.length; i += 4) {
-          const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
-          const w = (mx - mn) / 255 + 0.05;           // favour saturated pixels
-          if (mx < 25) continue;
-          r += d[i] * w; gg += d[i + 1] * w; b += d[i + 2] * w; n += w;
-        }
-        res(n ? [r / n, gg / n, b / n].map(Math.round) : null);
-      } catch { res(null); }
-    };
-    im.onerror = () => res(null);
-    im.src = artSize(url, 120);
-  });
-  colorCache.set(url, p);
-  return p;
-}
+// ---------------------------------------------------------------- song colours from the artwork
+// The cover is read once (artwork.js: palette and letterbox in one pass, cached). A newer song always wins:
+// an older cover that finishes reading late is ignored. Until the new palette is known the old one stays,
+// so the colours move once, smoothly, instead of flashing through the default.
 async function applyDynamicColor(art) {
-  const root = document.documentElement;
   // the room takes its light from the record: a heavily blurred copy of the cover behind everything (static, so free)
-  const amb = $('#ambient-bg'), want = S.settings.dynamicBg && art ? artSize(art, 300) : '';
+  const amb = $('#ambient-bg'), want = S.settings.bgFx && art ? artSize(art, 300) : '';
   if (amb.dataset.k !== want) { amb.dataset.k = want; amb.classList.remove('on'); if (want) { const im = new Image(); im.onload = () => { if (amb.dataset.k === want) { amb.style.backgroundImage = `url("${want}")`; amb.classList.add('on'); } }; im.src = want; } }
-  if (!S.settings.dynamicBg || !art) { root.classList.remove('dyn'); return; }
-  const c = await artColor(art);
-  if (art !== artOf(cur())) return;
-  if (!c) { root.classList.remove('dyn'); return; }
-  // keep it in a band that stays readable on navy
-  const [r, g, b] = c, mx = Math.max(r, g, b, 1), k = Math.min(1.6, 200 / mx);
-  root.style.setProperty('--dyn', `${Math.round(r * k)}, ${Math.round(g * k)}, ${Math.round(b * k)}`);
-  root.classList.add('dyn');
+  const tok = ++palToken;
+  if (!art) { songPal = null; applyTheme(); return; }
+  const v = await FrostArt.analyse(artSize(art, 300)).catch(() => null);
+  if (tok !== palToken) return;
+  songPal = v && v.pal ? v.pal : null;
+  applyTheme();
 }
 
 // ---------------------------------------------------------------- mini player (in the window)
@@ -910,7 +970,7 @@ function toggleMiniX(show) {
   x.hidden = show === undefined ? !x.hidden : !show;
   const box = $('.mx-viz', x);
   box.innerHTML = '';
-  if (!x.hidden && S.settings.viz) box.append(vizCanvas(['circle', 'art', 'ambient', 'vinyl'].includes(S.settings.vizMode) ? 'bars' : ''));
+  if (!x.hidden && S.settings.viz) box.append(vizCanvas(vizKind() === 'band' ? '' : 'bars', 'band'));
   box.hidden = !S.settings.viz;
   renderMini(); tick();
   const t = cur(); if (!x.hidden && t && S.lyr.key !== lyrKey(t)) fetchLyrics(t);
@@ -929,9 +989,10 @@ function miniState() {
     has: !!t, title: t ? t.title : 'Nothing playing', artist: t ? (t.artist || '') : '', art: t ? artSize(artOf(t), 600) : '',
     playing: !!t && !audio.paused, pos: audio.src ? audio.currentTime : S.pendingStart, dur: d, fav: !!(t && t.fav),
     shuffle: s.shuffle, repeat: s.repeat, theme: s.theme, accent: s.accent, viz: s.viz, vizMode: s.vizMode, intensity: s.vizIntensity, speed: s.vizSpeed,
+    vo: { bass: s.vizBass, mid: s.vizMid, treble: s.vizTreble, glow: s.vizGlow, particles: s.vizParticles, scale: s.vizScale, bgA: s.vizBgA, align: s.vizAlign, calm: reduceMotion() },
     label: t ? (t.artist || t.title) : '', sub: t && t.artist ? t.title : '', rpm: s.vinylRpm, light: s.vinylLight, shadow: s.vinylShadow,
     mode: s.miniMode, onTop: s.miniOnTop, loading: $('#b-play').classList.contains('loading'),
-    volume: s.volume, muted: S.muted, dyn: document.documentElement.classList.contains('dyn') ? getComputedStyle(document.documentElement).getPropertyValue('--dyn').trim() : '',
+    volume: s.volume, muted: S.muted, colors: vizPal.to, accents: (() => { const c = themeColors(); return { a: FC.hex(c.a), b: FC.hex(c.b), c: FC.hex(c.c) }; })(),
   };
 }
 const miniCfg = () => { const s = S.settings; return { corner: s.miniCorner, monitor: s.miniRemember ? s.miniMonitor : '', onTop: s.miniOnTop, mode: s.miniMode, remember: s.miniRemember }; };
@@ -990,7 +1051,6 @@ function rerender(fresh = false) {
   $$('#bottom button').forEach(b => b.classList.toggle('on', b.dataset.go === bottom));
   $$('#top > [data-go]').forEach(b => b.classList.toggle('on', b.dataset.go === v));
   if (v === 'lyrics' || v === 'now' || $('#lyr-full')) startLyricSync();
-  if (S.settings.vizMode === 'art') { const a = $('.np-art'); if (a) a.classList.toggle('pulse', S.settings.viz); }
 }
 function rerenderLists() { lists.forEach(l => l.render(true)); $$('.jump .j').forEach(j => j.classList.toggle('cur', Number(j.dataset.id) === S.queue[S.qi])); }
 view.addEventListener('scroll', () => lists.forEach(l => l.scroller === view && l.render()), { passive: true });
@@ -1843,7 +1903,13 @@ VIEWS.lyrics = () => {
   const t = cur();
   const art = t ? artOf(t) : '';
   const p = el(`<div class="lyrics-page"><div class="lp-bg" style="${art ? `background-image:url('${esc(artSize(art, 600))}')` : ''}"></div><div class="beat-glow"></div><div class="lp-head"><div style="min-width:0"><b style="font:600 16px var(--font-display)">${t ? esc(t.title) : 'Lyrics'}</b><div class="muted" style="font-size:12.5px">${t ? esc(t.artist) : ''}</div></div><div class="spacer"></div>${offsetCtl()}<span class="faint lyr-src" style="font-size:12px"></span><button class="ib sm" data-full title="Full-screen lyrics (L)">${icon('expand')}</button></div><div class="lp-stage"><div class="lp-viz"></div><div class="lp-scroll"><div id="lyr-box"></div></div></div></div>`);
-  if (S.settings.viz && S.settings.vizMode !== 'art') { const side = ['vinyl', 'circle'].includes(S.settings.vizMode); p.classList.toggle('lp-side', side); $('.lp-viz', p).append(vizCanvas('')); }
+  // a round style stands beside the words, a band gets its own strip under them, the nebula fills the page
+  if (S.settings.viz) {
+    const kind = vizKind();
+    if (kind === 'stage') { p.classList.add('lp-side'); $('.lp-viz', p).append(vizCanvas('')); }
+    else if (kind === 'band') { p.append(el('<div class="lp-band"></div>')); $('.lp-band', p).append(vizCanvas('', 'band')); }
+    else { p.prepend(el('<div class="lp-field"></div>')); $('.lp-field', p).append(vizCanvas('', 'field')); }
+  }
   $('[data-full]', p).onclick = () => toggleLyricsFull(true);
   const box = $('#lyr-box', p);
   box.innerHTML = lyricsHTML(); hydrate(box);
@@ -1958,6 +2024,15 @@ function resetLyricsView() {
   $$('.np-lyrics, .lf-scroll, .lp-scroll').forEach(sc => sc.scrollTo({ top: 0, behavior: 'auto' }));
 }
 /** Full-screen lyrics: the whole window, artwork-tinted, large type. Esc or L closes it. */
+function fillLfViz(o) {
+  const box = $('.lf-viz', o);
+  box.innerHTML = ''; box.classList.remove('fill', 'side', 'band', 'dim'); o.classList.remove('lf-side');
+  if (!S.settings.viz || S.settings.vizFull === 'hide') return;
+  const kind = vizKind();
+  if (S.settings.vizFull === 'backdrop' || kind === 'field') { box.classList.add('fill'); box.classList.toggle('dim', kind !== 'field'); box.append(vizCanvas('', 'backdrop')); }
+  else if (kind === 'stage') { box.classList.add('side'); o.classList.add('lf-side'); box.append(vizCanvas('')); }
+  else { box.classList.add('band'); box.append(vizCanvas('', 'band')); }
+}
 function toggleLyricsFull(show) {
   let o = $('#lyr-full');
   const open = show === undefined ? !o : show;
@@ -1969,7 +2044,7 @@ function toggleLyricsFull(show) {
   }
   if (o) return;
   const t = cur(), art = artOf(t);
-  o = el(`<div id="lyr-full" class="${S.settings.vizMode === 'art' && S.settings.viz ? 'pulse' : ''}"><div class="lf-bg" style="${art ? `background-image:url('${esc(artSize(art, 600))}')` : ''}"></div><div class="beat-glow"></div>
+  o = el(`<div id="lyr-full"><div class="lf-bg" style="${art ? `background-image:url('${esc(artSize(art, 600))}')` : ''}"></div><div class="beat-glow"></div>
     <div class="lf-top"><div class="lf-cover">${art ? imgTag(art, 300) : icon('music')}</div><div style="min-width:0"><b class="lf-t">${t ? esc(t.title) : 'Lyrics'}</b><div class="lf-a">${t ? esc(t.artist) : ''}</div></div><span class="spacer"></span>
       <span class="faint lyr-src" style="font-size:12px"></span>${offsetCtl()}
       <button class="ib" data-lf="prev" title="Previous">${icon('prev')}</button><button class="play sm-play" data-lf="play" title="Play / pause">${icon(audio.paused ? 'play' : 'pause')}</button><button class="ib" data-lf="next" title="Next">${icon('next')}</button>
@@ -1980,7 +2055,9 @@ function toggleLyricsFull(show) {
   const box = $('.lf-box', o);
   box.innerHTML = lyricsHTML(); hydrate(box); wireLyrics(box);
   // the same visualizer as everywhere else: a record or circle sits beside the words, the rest along the bottom
-  if (S.settings.viz && S.settings.vizMode !== 'art') { const side = ['vinyl', 'circle'].includes(S.settings.vizMode); $('.lf-viz', o).classList.toggle('side', side); o.classList.toggle('lf-side', side); $('.lf-viz', o).append(vizCanvas('')); }
+  // full screen: as on the page (a round style beside the words, a band in its own strip, the nebula behind),
+  // or any style as a dimmed backdrop behind the lyrics, or none (Settings › Visualizer › Full screen)
+  fillLfViz(o);
   if (!$('#mini-x').hidden) toggleMiniX(false);   // full-screen lyrics stay uncluttered
   // the controls fade out after a few still seconds and come back with the mouse
   let idleT = 0;
@@ -2017,9 +2094,10 @@ VIEWS.now = () => {
     p.addEventListener('click', e => { const a = e.target.closest('[data-n]')?.dataset.n; if (a === 'lib') go('library'); if (a === 'disc') go('discover'); });
     return p;
   }
-  const art = artOf(t), vinyl = S.settings.viz && S.settings.vizMode === 'vinyl';
-  // vinyl: the record (with the cover on its label) takes the artwork's place; the cover sits by the title
-  const p = el(`<div class="now ${vinyl ? 'vinyl' : ''}"><div class="np-left">${vinyl ? '<div class="np-deck"></div>' : `<div class="np-art ${S.settings.viz && S.settings.vizMode === 'art' ? 'pulse' : ''}">${art ? imgTag(art, 900) : icon('music')}</div>
+  const art = artOf(t), kind = S.settings.viz ? vizKind() : '', vinyl = kind === 'stage';
+  // a record, halo or crystal takes the artwork's place (the cover sits by the title); a band runs under the
+  // cover; the nebula fills the page behind everything
+  const p = el(`<div class="now ${vinyl ? 'vinyl' : ''}">${kind === 'field' ? '<div class="np-field"></div>' : ''}<div class="np-left">${vinyl ? '<div class="np-deck"></div>' : `<div class="np-art">${art ? imgTag(art, 900) : icon('music')}</div>
     <div class="np-viz"></div>`}
     <div class="np-meta">${vinyl ? `<div class="np-thumb">${art ? imgTag(art, 200) : icon('music')}</div>` : ''}<div style="min-width:0;flex:1"><div class="np-kicker">Now playing</div><h1>${esc(t.title)}</h1><div class="muted">${esc(t.artist)}${t.album ? ' · ' + esc(t.album) : ''}</div>
     <div class="np-acts"><span class="faint lyr-src" style="font-size:12px"></span>${offsetCtl()}<span class="spacer"></span><button class="btn sm" data-n="full" title="Full-screen lyrics (L)">${icon('expand')}Full-screen lyrics</button></div></div></div></div>
@@ -2033,9 +2111,9 @@ VIEWS.now = () => {
   if (up.length) upBox.append(songList(up, { album: false, scroller: $('.np-next', p), isCurrent: () => false, onPlay: i => { S.qi = S.qi + 1 + i; load(S.queue[S.qi]); rerender(); } }));
   else upBox.append(el(`<div class="note">Nothing queued next.</div>`));
   $('.np-next', p).addEventListener('scroll', () => lists.forEach(l => l.render()), { passive: true });
-  if (vinyl) $('.np-deck', p).append(vizCanvas(''));
-  else if (S.settings.viz && S.settings.vizMode !== 'art') $('.np-viz', p).append(vizCanvas('', S.settings.vizMode === 'circle' ? 'tall' : ''));
-  else if (S.settings.viz) { const c = vizCanvas('bars'); c.style.display = 'none'; $('.np-viz', p).append(c); $('.np-viz', p).style.height = '0'; }
+  if (kind === 'stage') $('.np-deck', p).append(vizCanvas(''));
+  else if (kind === 'band') $('.np-viz', p).append(vizCanvas('', 'band'));
+  else if (kind === 'field') $('.np-field', p).append(vizCanvas('', 'field'));
   p.addEventListener('click', e => {
     const a = e.target.closest('[data-n]')?.dataset.n;
     if (a === 'queue') go('queue');
@@ -2364,7 +2442,27 @@ const NUMS = {
   dspBass: { min: 0, max: 100, step: 5, unit: '%', scale: 100, apply: () => dspChanged() },
   dspWidth: { min: 0, max: 200, step: 5, unit: '%', scale: 100, apply: () => dspChanged() },
   dspXfeed: { min: 0, max: 100, step: 5, unit: '%', scale: 100, apply: () => dspChanged() },
+  tintK: { min: 0, max: 200, step: 5, unit: '%', scale: 100, apply: () => applyTheme() },
+  glowK: { min: 0, max: 200, step: 5, unit: '%', scale: 100, apply: () => applyTheme() },
+  satK: { min: 0, max: 150, step: 5, unit: '%', scale: 100, apply: () => applyTheme() },
+  glassK: { min: 0, max: 150, step: 5, unit: '%', scale: 100, apply: () => applyTheme() },
+  snowK: { min: 10, max: 200, step: 5, unit: '%', scale: 100, apply: () => { if (typeof snowSync === 'function') snowSync(true); } },
+  animK: { min: 0, max: 150, step: 5, unit: '%', scale: 100, apply: () => { if (typeof snowSync === 'function') snowSync(true); } },
+  vizBgA: { min: 0, max: 100, step: 5, unit: '%', scale: 100, apply: () => vizChanged() },
+  vizGlow: { min: 0, max: 200, step: 5, unit: '%', scale: 100, apply: () => vizChanged() },
+  vizBass: { min: 0, max: 200, step: 5, unit: '%', scale: 100, apply: () => vizChanged() },
+  vizMid: { min: 0, max: 200, step: 5, unit: '%', scale: 100, apply: () => vizChanged() },
+  vizTreble: { min: 0, max: 200, step: 5, unit: '%', scale: 100, apply: () => vizChanged() },
+  vizParticles: { min: 0, max: 200, step: 5, unit: '%', scale: 100, apply: () => vizChanged() },
+  vizScale: { min: 50, max: 150, step: 5, unit: '%', scale: 100, apply: () => vizChanged() },
 };
+// the keys each reset button puts back (nothing else: playlists, music and other settings stay)
+const LOOK_KEYS = ['theme', 'palette', 'dynColors', 'accentCustom', 'accent2Custom', 'tintK', 'glowK', 'satK', 'glassK', 'bgFx', 'snow', 'snowK', 'animK', 'motion', 'animations', 'compact'];
+const VIZ_KEYS = ['viz', 'vizMode', 'vizQuality', 'vizIntensity', 'vizSensitivity', 'vizSpeed', 'vizColor', 'vizBgA', 'vizGlow', 'vizBass', 'vizMid', 'vizTreble', 'vizParticles', 'vizScale', 'vizAlign', 'vizFull',
+  'vinylSize', 'vinylRpm', 'vinylLight', 'vinylBg', 'vinylShadow', 'camYaw', 'camTilt', 'camPersp', 'camAuto'];
+function vizChanged() { vizKick(); sendMini(); }
+// the settings preview's "play something" hint follows playback
+for (const ev of ['play', 'pause']) audio.addEventListener(ev, () => { const n = $('.preview-note'); if (n) n.hidden = !audio.paused; });
 // ---- Advanced Audio
 const CEILINGS = [0, -0.1, -0.3, -0.5, -1, -2, -3];
 const presetOf = s => Object.keys(FrostAudio.PRESETS).find(k => { const p = FrostAudio.PRESETS[k]; return p.bass === s.dspBass && p.width === s.dspWidth && p.xfeed === s.dspXfeed; }) || 'custom';
@@ -2453,14 +2551,26 @@ VIEWS.settings = () => {
   const p = page(`<div class="settings"><h1>Settings</h1><p class="lead">Everything here is saved as you change it.</p>
   <div class="glass set-group"><h3>Appearance</h3>
     ${row('Theme', '', seg('data-theme', s.theme, [['dark', 'Dark'], ['light', 'Light']]))}
-    ${row('Accent color', '', `<div class="swatches" role="radiogroup">${Object.entries(ACCENTS).map(([k, c]) => `<button class="swatch ${s.accent === k ? 'on' : ''}" data-accent="${k}" title="${k}" aria-label="Accent ${k}" role="radio" aria-checked="${s.accent === k}" style="background:${c}"></button>`).join('')}</div>`)}
+    ${row('Colour palette', 'The accent colours of buttons, highlights, glow and the visualizer', `<div class="palettes" role="radiogroup">${Object.entries(PALETTES).map(([k, v]) => `<button class="pal ${s.palette === k ? 'on' : ''}" data-palette="${k}" role="radio" aria-checked="${s.palette === k}" title="${v.name}"><i style="background:linear-gradient(135deg, ${v.a}, ${v.b})"></i><span>${v.name}</span></button>`).join('')}<button class="pal ${s.palette === 'custom' ? 'on' : ''}" data-palette="custom" role="radio" aria-checked="${s.palette === 'custom'}" title="Your own colours"><i style="background:linear-gradient(135deg, ${s.accentCustom}, ${s.accent2Custom})"></i><span>Custom</span></button><button class="pal dyn ${s.dynColors ? 'on' : ''}" data-paldyn role="switch" aria-checked="${s.dynColors}" title="Dynamic album colours"><i></i><span>Dynamic album colours</span></button></div>`)}
+    ${row('Custom colours', 'Accent and secondary accent of the Custom palette', `<div class="colors"><label><input type="color" data-color="accentCustom" value="${s.accentCustom}" aria-label="Accent colour">Accent</label><label><input type="color" data-color="accent2Custom" value="${s.accent2Custom}" aria-label="Secondary accent colour">Secondary</label></div>`, `data-custom ${s.palette === 'custom' ? '' : 'hidden'}`)}
+    ${row('Dynamic song colours', 'Accents follow the cover of the song that is playing; the palette above is used when a cover has no clear colour', tg('dynColors'))}
+    ${row('Background tint', 'How strongly the accent colour tints the background', numCtl('tintK'))}
+    ${row('Glow', 'Light around buttons, highlights and the current lyric line', numCtl('glowK'))}
+    ${row('Colour saturation', 'Lower is calmer, higher is more vivid; text stays readable', numCtl('satK'))}
+    ${row('Frosted glass', 'How frosted the panels are: more blur and a denser surface', numCtl('glassK'))}
+    ${row('Background effects', 'The blurred cover behind the window and the crystal lines in its corners', tg('bgFx'))}
     ${row('Navigation', 'Where the Home, Search, Library, Queue and Lyrics buttons sit', seg('data-navpos', s.navPos, NAV_POS))}
-    ${row('Animations', 'Transitions, artwork motion and smooth lyric scrolling. Windows’ “reduce motion” setting also turns them down.', tg('animations'))}
-    ${row('Snowfall', 'A few soft snowflakes drifting over the window. Pauses when Frost is hidden; off with Animations or Windows’ reduce motion.', tg('snow'))}
     ${row('Compact mode', 'Tighter rows and smaller artwork', tg('compact'))}
-    ${row('Dynamic background', 'Tint the window with colours from the current artwork', tg('dynamicBg'))}
     ${row('Show the player panel', 'Off: a compact player bar sits at the bottom instead', `<button class="toggle ${!s.playerCollapsed ? 'on' : ''}" data-panel role="switch" aria-checked="${!s.playerCollapsed}" aria-label="Player panel"></button>`)}
     ${row('Your name', 'Used in the home greeting', `<input class="field" data-text="name" value="${esc(s.name)}" placeholder="Optional" style="width:180px" aria-label="Your name">`)}
+  </div>
+  <div class="glass set-group"><h3>Motion</h3>
+    ${row('Animations', 'Transitions, artwork motion and smooth lyric scrolling', tg('animations'))}
+    ${row('Reduced motion', 'System follows Windows’ “Animation effects” setting. Reduced stops drifting, spinning and snowfall; the visualizer still follows the music, more calmly.', seg('data-motion', s.motion, [['system', 'System'], ['reduce', 'Reduced'], ['full', 'Full']]))}
+    ${row('Animation intensity', 'How strongly decorative motion moves: snow drift and the glow that breathes with the bass', numCtl('animK'))}
+    ${row('Snowfall', 'A few soft snowflakes drifting over the window. Pauses when Frost is hidden.', tg('snow'))}
+    ${row('Snowfall intensity', 'How many flakes', numCtl('snowK'))}
+    ${row('Reset appearance', 'Theme, palette, colours, glass and motion go back to their defaults. Nothing else changes.', '<button class="btn sm" data-lookreset>Reset appearance</button>')}
   </div>
   <div class="glass set-group"><h3>Lyrics</h3>
     ${row('Timing offset', 'Positive shows lyrics later, negative earlier. Also adjustable with the ± buttons next to the lyrics.', numCtl('lyricsOffset', false))}
@@ -2468,10 +2578,21 @@ VIEWS.settings = () => {
   <div class="glass set-group"><h3>Visualizer</h3>
     ${row('Live visualizer', 'Draws the frequencies of the audio that is actually playing', tg('viz'))}
     ${row('Style', '', `<select class="field" data-vizmode aria-label="Visualizer style">${FrostViz.MODES.map(([k, l]) => `<option value="${k}" ${s.vizMode === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}
+    <div class="set" style="display:block" ${s.viz ? '' : 'hidden'}><canvas class="viz preview ${vizKind() === 'band' ? '' : 'tall'}" data-preview></canvas><small class="faint preview-note" ${audio.paused ? '' : 'hidden'}>Play something to see the preview react: the visualizer only ever draws the music that is playing.</small></div>
+    ${row('Colours', 'Album follows the song’s cover, Theme uses your palette', seg('data-vizcolor', s.vizColor, [['album', 'Album'], ['theme', 'Theme'], ['ice', 'Ice'], ['aurora', 'Aurora']]))}
     ${row('Quality', 'Frame rate and resolution. Low suits slower computers.', seg('data-vizq', s.vizQuality, [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']]))}
-    ${row('Intensity', '', numCtl('vizIntensity'))}
+    ${row('Intensity', 'How far it moves at a given loudness', numCtl('vizIntensity'))}
     ${row('Sensitivity', 'Higher reacts faster and to quieter sounds', numCtl('vizSensitivity'))}
+    ${row('Bass response', '', numCtl('vizBass'))}
+    ${row('Midrange response', '', numCtl('vizMid'))}
+    ${row('Treble response', '', numCtl('vizTreble'))}
     ${row('Speed', 'How fast moving styles drift and spin', numCtl('vizSpeed'))}
+    ${row('Glow', '', numCtl('vizGlow'))}
+    ${row('Particles', 'Halo, Crystal and Nebula', numCtl('vizParticles'))}
+    ${row('Size', '', numCtl('vizScale'))}
+    ${row('Backdrop', 'The soft light behind the visualizer; 0 is fully transparent', numCtl('vizBgA'))}
+    ${row('Position', 'Spectrum, Waveform and Aurora: rise from the bottom or open from the centre line', seg('data-vizalign', s.vizAlign, [['bottom', 'Bottom'], ['center', 'Centre']]))}
+    ${row('Full-screen lyrics', 'As on the page, as a dimmed backdrop behind the words, or none', seg('data-vizfull', s.vizFull, [['show', 'As on the page'], ['backdrop', 'Backdrop'], ['hide', 'None']]))}
     ${row('Record size', '', numCtl('vinylSize'), `data-vinyl ${vinyl ? '' : 'hidden'}`)}
     ${row('Rotation speed', '33 is an LP, 45 a single', numCtl('vinylRpm'), `data-vinyl ${vinyl ? '' : 'hidden'}`)}
     ${row('Lighting', 'Reflections on the record', numCtl('vinylLight'), `data-vinyl ${vinyl ? '' : 'hidden'}`)}
@@ -2482,7 +2603,7 @@ VIEWS.settings = () => {
     ${row('Automatic camera', 'Slowly drifts around your angle while music plays', tg('camAuto'), `data-vinyl ${vinyl ? '' : 'hidden'}`)}
     ${row('Camera', 'Double-click the turntable, or press 0 on it, also resets', '<button class="btn sm" data-camreset>Reset camera</button>', `data-vinyl ${vinyl ? '' : 'hidden'}`)}
     ${row('Background', '', seg('data-vinylbg', s.vinylBg, [['deck', 'Turntable'], ['glow', 'Glow'], ['none', 'None']]), `data-vinyl ${vinyl ? '' : 'hidden'}`)}
-    <div class="set" style="display:block" ${s.viz ? '' : 'hidden'}><canvas class="viz preview ${vinyl ? 'tall' : ''}" data-preview></canvas></div>
+    ${row('Reset visualizer', 'Every visualizer setting goes back to its default. Nothing else changes.', '<button class="btn sm" data-vizreset>Reset visualizer</button>')}
   </div>
   <div class="glass set-group"><h3>Discover and privacy</h3>
     ${row('Region for charts', 'Apple Music chart country used for “Trending in your region”', `<select class="field" data-region aria-label="Region">${REGIONS.map(([c, n]) => `<option value="${c}" ${region() === c ? 'selected' : ''}>${n}</option>`).join('')}</select>`)}
@@ -2562,7 +2683,8 @@ VIEWS.settings = () => {
       const k = t.dataset.tg;
       if (k === 'shuffle') toggleShuffle(); else set(k, !s[k]);
       t.classList.toggle('on', !!s[k]); t.setAttribute('aria-checked', !!s[k]);
-      if (k === 'dynamicBg') applyDynamicColor(artOf(cur()));
+      if (k === 'bgFx') applyDynamicColor(artOf(cur()));
+      if (k === 'dynColors') { const d = $('[data-paldyn]', p); d.classList.toggle('on', s.dynColors); d.setAttribute('aria-checked', s.dynColors); }
       if (k === 'viz') { if (!s.viz) vizTargets.clear(); else { vizTargets.add(pc); vizKick(); } pc.closest('.set').hidden = !s.viz; }
       if (k === 'limiter' || k === 'dspBypass') { applyDsp(); renderAudioDiag(); }
       if (k === 'miniEnabled' && !s.miniEnabled && miniOpen) T.event.emitTo('mini', 'mini-close', true).catch(() => {});
@@ -2579,7 +2701,21 @@ VIEWS.settings = () => {
     }
     if (pv === 'imports') { await invoke('state_set', { key: 'imports', value: '[]' }); impHistory = null; toast('Import history cleared'); }
     const th = e.target.closest('[data-theme]'); if (th) { set('theme', th.dataset.theme); pick(th, 'data-theme'); applyAppearance(); sendMini(); }
-    const ac = e.target.closest('.swatch[data-accent]'); if (ac) { set('accent', ac.dataset.accent); pick(ac, 'data-accent'); applyAppearance(); }
+    const pl = e.target.closest('[data-palette]'); if (pl) { set('palette', pl.dataset.palette); pick(pl, 'data-palette'); $('[data-custom]', p).hidden = s.palette !== 'custom'; applyTheme(); }
+    const pd = e.target.closest('[data-paldyn]'); if (pd) { set('dynColors', !s.dynColors); pd.classList.toggle('on', s.dynColors); pd.setAttribute('aria-checked', s.dynColors); const tgl = $('[data-tg="dynColors"]', p); tgl.classList.toggle('on', s.dynColors); tgl.setAttribute('aria-checked', s.dynColors); applyTheme(); }
+    const mo = e.target.closest('[data-motion]'); if (mo) { set('motion', mo.dataset.motion); pick(mo, 'data-motion'); applyAppearance(); vizChanged(); }
+    const vc = e.target.closest('[data-vizcolor]'); if (vc) { set('vizColor', vc.dataset.vizcolor); pick(vc, 'data-vizcolor'); applyTheme(); }
+    const va = e.target.closest('[data-vizalign]'); if (va) { set('vizAlign', va.dataset.vizalign); pick(va, 'data-vizalign'); vizChanged(); }
+    const vf = e.target.closest('[data-vizfull]'); if (vf) { set('vizFull', vf.dataset.vizfull); pick(vf, 'data-vizfull'); if ($('#lyr-full')) fillLfViz($('#lyr-full')); }
+    const rs = e.target.closest('[data-lookreset], [data-vizreset]');
+    if (rs) {
+      const look = rs.hasAttribute('data-lookreset');
+      if (await confirmBox(look ? 'Reset appearance?' : 'Reset the visualizer?', look ? 'Theme, palette, colours, glass, snowfall and motion go back to their defaults. Your music, playlists and other settings stay as they are.' : 'Style, colours, responses, size and the record settings go back to their defaults. Nothing else changes.', 'Reset')) {
+        for (const k of look ? LOOK_KEYS : VIZ_KEYS) S.settings[k] = Array.isArray(DEF[k]) ? DEF[k].slice() : DEF[k];
+        saveSettings(); applyAppearance(); if (!look) { applySensitivity(); camChanged(['camYaw', 'camTilt', 'camPersp']); }
+        vizChanged(); vizRelayout(); toast(look ? 'Appearance reset' : 'Visualizer reset'); rerender();
+      }
+    }
     const np = e.target.closest('[data-navpos]'); if (np) { set('navPos', np.dataset.navpos); pick(np, 'data-navpos'); applyAppearance(); }
     const vq = e.target.closest('[data-vizq]'); if (vq) { set('vizQuality', vq.dataset.vizq); pick(vq, 'data-vizq'); }
     const mc = e.target.closest('[data-minicorner]'); if (mc) { S.settings.miniMonitor = ''; set('miniCorner', mc.dataset.minicorner); pick(mc, 'data-minicorner'); miniChanged(); }
@@ -2638,8 +2774,8 @@ VIEWS.settings = () => {
   $('[data-ceiling]', p).onchange = e => { set('limCeiling', Number(e.target.value)); applyDsp(); renderAudioDiag(); };
   $('[data-text="name"]', p).oninput = debounce(e => set('name', e.target.value.trim()), 300);
   $('[data-vizmode]', p).onchange = e => {
-    set('vizMode', e.target.value); sendMini();
-    const v = s.vizMode === 'vinyl'; $$('[data-vinyl]', p).forEach(r => { r.hidden = !v; }); pc.classList.toggle('tall', v);
+    set('vizMode', e.target.value); sendMini(); vizRelayout();
+    const v = s.vizMode === 'vinyl'; $$('[data-vinyl]', p).forEach(r => { r.hidden = !v; }); pc.classList.toggle('tall', vizKind() !== 'band');
   };
   $('[data-region]', p).onchange = e => { set('region', e.target.value); S.disc = null; };
   const pc = $('[data-preview]', p);
@@ -2921,6 +3057,14 @@ async function init() {
       // before 2.8 the volume was a plain gain (20 % was −14 dB): keep the same loudness on the new curve
       if (!saved.volCurve) S.settings.volume = FrostAudio.volumeFromGain(S.settings.volume);
       if (!Array.isArray(S.settings.dspEq) || S.settings.dspEq.length !== 10 || !S.settings.dspEq.every(Number.isFinite)) S.settings.dspEq = DEF.dspEq.slice();
+      // 2.10 look settings: the old accent swatch becomes a palette (or a custom colour), the old
+      // "Dynamic background" switch becomes Background effects, and the retired Artwork pulse style becomes Crystal
+      if (!('palette' in saved)) {
+        const acc = saved.accent || 'ice', map = { ice: 'frost', aurora: 'aurora', mint: 'borealis' };
+        if (map[acc]) S.settings.palette = map[acc]; else if (ACCENTS[acc]) { S.settings.palette = 'custom'; S.settings.accentCustom = ACCENTS[acc]; }
+        if ('dynamicBg' in saved) { S.settings.bgFx = !!saved.dynamicBg; S.settings.dynColors = !!saved.dynamicBg; }
+      }
+      S.settings.vizMode = FrostViz.modeOf(S.settings.vizMode);
     }
     set('volCurve', 2);
   } catch { }

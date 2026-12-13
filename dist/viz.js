@@ -1,57 +1,159 @@
 'use strict';
-/* Frost visualizer: draws analyser data (frequency bytes 0..255, waveform bytes centred on 128).
-   Shared by the main window and the floating mini player; it never invents a signal: with no
-   data, or silence, it draws nothing but a flat baseline. */
+/* Frost visualizer. Draws the analyser data of the audio that is actually playing (frequency bytes 0..255,
+   waveform bytes centred on 128); shared by the main window and the floating mini player.
+   It never invents a signal: with no data, or silence, every style settles to rest.
+
+   One pipeline feeds every style: log-spaced bands → per-band bass / mid / treble response → a slow
+   automatic gain (quiet songs still fill the space, silence stays flat) → smoothing with a fast attack and
+   a slower release. Each canvas keeps its own state, so a song change never resets a style, and a style
+   change crossfades from the last frame instead of cutting. */
 (function (root) {
   const MODES = [
-    ['bars', 'Spectrum bars'], ['wave', 'Waveform'], ['circle', 'Circular spectrum'],
-    ['spectrum', 'Frequency curve'], ['ambient', 'Ambient glow'], ['art', 'Artwork pulse'], ['vinyl', 'Vinyl record'],
+    ['bars', 'Spectrum'], ['wave', 'Waveform'], ['spectrum', 'Aurora'], ['circle', 'Halo'],
+    ['crystal', 'Crystal'], ['ambient', 'Nebula'], ['vinyl', 'Vinyl record'],
   ];
-  // log-spaced bins so bass doesn't swallow the picture
+  // where a style lives: a band along the bottom, a square stage, or a field that fills the background
+  const KIND = { bars: 'band', wave: 'band', spectrum: 'band', circle: 'stage', crystal: 'stage', vinyl: 'stage', ambient: 'field' };
+  const LEGACY = { art: 'crystal' };   // 'Artwork pulse' was retired: it barely showed and drew nothing beside the lyrics
+  const modeOf = m => (KIND[m] ? m : LEGACY[m] || 'bars');
+  const TAU = Math.PI * 2;
+  const FROST = { a: [125, 211, 252], b: [167, 139, 250], c: [224, 242, 254] };
+  const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+  const ease = p => 1 - Math.pow(1 - clamp(p, 0, 1), 3);
+  const rgba = (c, a) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${clamp(a, 0, 1).toFixed(3)})`;
+  const mix = (x, y, t) => [x[0] + (y[0] - x[0]) * t, x[1] + (y[1] - x[1]) * t, x[2] + (y[2] - x[2]) * t];
+
+  // ---------------------------------------------------------------- signal
+  // log-spaced bands from ~35 Hz to ~17 kHz; narrow low bands interpolate between bins instead of repeating one
   function bins(freq, n) {
     const out = new Float32Array(n);
     if (!freq || !freq.length) return out;
-    const max = freq.length * 0.72;
+    const lo = 1.5, hi = freq.length * 0.72, r = hi / lo;
     for (let i = 0; i < n; i++) {
-      const a = Math.floor(Math.pow(max, i / n)), b = Math.max(a + 1, Math.floor(Math.pow(max, (i + 1) / n)));
-      let s = 0;
-      for (let k = a; k < b; k++) s += freq[k];
-      out[i] = s / (b - a) / 255;
+      const a = lo * Math.pow(r, i / n), b = lo * Math.pow(r, (i + 1) / n);
+      if (b - a < 1) {
+        const c = (a + b) / 2, k = Math.floor(c), f = c - k;
+        out[i] = ((freq[k] || 0) * (1 - f) + (freq[k + 1] || 0) * f) / 255;
+      } else {
+        let s = 0, m = 0;
+        for (let k = Math.floor(a); k < Math.ceil(b) && k < freq.length; k++) { s += freq[k]; m++; }
+        out[i] = m ? s / m / 255 : 0;
+      }
     }
     return out;
   }
   function energy(freq) {
     if (!freq || !freq.length) return { bass: 0, mid: 0, treble: 0, level: 0 };
     const n = freq.length, avg = (a, b) => { let s = 0; for (let i = a; i < b; i++) s += freq[i]; return s / Math.max(1, b - a) / 255; };
-    const bass = avg(1, Math.floor(n * 0.03)), mid = avg(Math.floor(n * 0.03), Math.floor(n * 0.2)), treble = avg(Math.floor(n * 0.2), Math.floor(n * 0.6));
+    const bass = avg(1, Math.max(2, Math.floor(n * 0.03))), mid = avg(Math.floor(n * 0.03), Math.floor(n * 0.2)), treble = avg(Math.floor(n * 0.2), Math.floor(n * 0.6));
     return { bass, mid, treble, level: bass * 0.5 + mid * 0.35 + treble * 0.15 };
   }
-  function palette(ctx, c) {
-    const s = getComputedStyle(c);
-    return { a: s.getPropertyValue('--viz-a').trim() || '#7dd3fc', b: s.getPropertyValue('--viz-b').trim() || '#c4b5fd' };
+  // how much of each response applies at position x (0 = lowest band, 1 = highest), blended across the crossovers
+  function response(x, o) {
+    const rb = o.bass == null ? 1 : o.bass, rm = o.mid == null ? 1 : o.mid, rt = o.treble == null ? 1 : o.treble;
+    const s = (e0, e1, v) => clamp((v - e0) / (e1 - e0), 0, 1);
+    const toMid = s(0.16, 0.3, x), toTreble = s(0.52, 0.66, x);
+    return rb * (1 - toMid) + rm * toMid * (1 - toTreble) + rt * toTreble;
   }
-  const peaks = new WeakMap();
-  // ---------------------------------------------------------------- vinyl record
-  // The disc (grooves, label, artwork) is drawn once into an offscreen canvas and only rotated per frame;
-  // reflections and the tonearm are drawn on top and do not turn, which is what makes it read as a real record.
-  const vinyl = new WeakMap(), images = new Map();
+  const states = new WeakMap();
+  function stateOf(canvas) {
+    let st = states.get(canvas);
+    if (!st) { st = { mode: '', bands: null, peaks: null, e: { bass: 0, mid: 0, treble: 0, level: 0 }, peakLv: 0.35, waveLv: 0.1, last: 0, phase: 0, parts: [], hist: [], wv: null, fade: null, art: null, bassAvg: 0 }; states.set(canvas, st); }
+    return st;
+  }
+  // bands for this frame: shaped, gain-normalised and smoothed in place (st.bands), energies in st.e
+  function analyse(st, o, n, dt) {
+    const raw = bins(o.freq, n);
+    if (!st.bands || st.bands.length !== n) { st.bands = new Float32Array(n); st.peaks = new Float32Array(n); }
+    let mx = 0;
+    for (let i = 0; i < n; i++) if (raw[i] > mx) mx = raw[i];
+    // the gain follows the loudest recent band and falls back slowly: a quiet passage is not blown up at once
+    st.peakLv = Math.max(mx, st.peakLv - dt * 0.12);
+    const gain = Math.min(1.7, 0.9 / Math.max(0.42, st.peakLv)), k = o.intensity || 1;
+    const calm = o.calm ? 0.5 : 1;
+    const att = 1 - Math.pow(1 - 0.55 * calm, dt * 60), rel = 1 - Math.pow(1 - 0.13 * calm, dt * 60);
+    for (let i = 0; i < n; i++) {
+      const target = clamp(raw[i] * gain * k * response(i / Math.max(1, n - 1), o), 0, 1.1), b = st.bands[i];
+      st.bands[i] = b + (target - b) * (target > b ? att : rel);
+      st.peaks[i] = Math.max(st.bands[i], st.peaks[i] - dt * 0.45);
+    }
+    const avg = (a, b) => { let s = 0; for (let i = a; i < b; i++) s += st.bands[i]; return s / Math.max(1, b - a); };
+    const e = { bass: avg(0, Math.max(1, Math.round(n * 0.16))), mid: avg(Math.round(n * 0.16), Math.round(n * 0.55)), treble: avg(Math.round(n * 0.55), n) };
+    for (const key of ['bass', 'mid', 'treble']) { const v = st.e[key]; st.e[key] = v + (e[key] - v) * (e[key] > v ? att : rel); }
+    st.e.level = st.e.bass * 0.5 + st.e.mid * 0.35 + st.e.treble * 0.15;
+    st.bassAvg += (st.e.bass - st.bassAvg) * Math.min(1, dt * 2.5);
+    return st.bands;
+  }
+  // smooth curve through points (midpoint quadratic): no corners, no overshoot
+  function curve(path, pts, closed) {
+    const n = pts.length;
+    if (n < 2) return;
+    if (closed) {
+      const m0 = [(pts[n - 1][0] + pts[0][0]) / 2, (pts[n - 1][1] + pts[0][1]) / 2];
+      path.moveTo(m0[0], m0[1]);
+      for (let i = 0; i < n; i++) { const p = pts[i], q = pts[(i + 1) % n]; path.quadraticCurveTo(p[0], p[1], (p[0] + q[0]) / 2, (p[1] + q[1]) / 2); }
+      path.closePath();
+    } else {
+      path.lineTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < n - 1; i++) { const p = pts[i], q = pts[i + 1]; path.quadraticCurveTo(p[0], p[1], (p[0] + q[0]) / 2, (p[1] + q[1]) / 2); }
+      path.lineTo(pts[n - 1][0], pts[n - 1][1]);
+    }
+  }
+  // soft light dots, pre-rendered per colour (drawImage is far cheaper than a blur per particle)
+  const sprites = new Map();
+  function sprite(c) {
+    const key = c.map(v => v >> 3).join();
+    let s = sprites.get(key);
+    if (!s) {
+      if (sprites.size > 48) sprites.delete(sprites.keys().next().value);
+      s = document.createElement('canvas'); s.width = s.height = 64;
+      const g = s.getContext('2d'), gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+      gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.18, rgba(mix(c, [255, 255, 255], 0.5), 0.9)); gr.addColorStop(0.45, rgba(c, 0.35)); gr.addColorStop(1, rgba(c, 0));
+      g.fillStyle = gr; g.fillRect(0, 0, 64, 64); sprites.set(key, s);
+    }
+    return s;
+  }
+
+  // ---------------------------------------------------------------- artwork (vinyl label, halo centre)
+  const images = new Map();
   function image(url) {
     if (!url) return null;
     let im = images.get(url);
     if (!im) {
       if (images.size > 24) images.delete(images.keys().next().value);   // bounded: a few covers at most
-      im = new Image(); im.decoding = 'async'; im.src = url; images.set(url, im);
+      im = new Image(); im.decoding = 'async'; im.crossOrigin = 'anonymous'; im.src = url; images.set(url, im);
     }
     return im.complete && im.naturalWidth ? im : null;
   }
+  // draws a cover into a square, cropped to its real picture (letterbox bars removed, see artwork.js)
+  function drawCover(g, im, url, x, y, size) {
+    const cr = root.FrostArt && root.FrostArt.cropOf(url);
+    let sx = 0, sy = 0, sw = im.naturalWidth, sh = im.naturalHeight;
+    if (cr) { sx = cr[3] * sw; sy = cr[0] * sh; sw *= 1 - cr[1] - cr[3]; sh *= 1 - cr[0] - cr[2]; }
+    const s = Math.min(sw, sh);
+    g.drawImage(im, sx + (sw - s) / 2, sy + (sh - s) / 2, s, s, x, y, size, size);
+  }
+  // the current cover, crossfading from the last one when the song changes
+  function artLayer(st, url, t) {
+    const im = image(url);
+    if (!st.art) st.art = { url: '', im: null, prev: null, prevUrl: '', t0: 0 };
+    const a = st.art;
+    if (url !== a.url && (im || !url)) { a.prev = a.im; a.prevUrl = a.url; a.im = im; a.url = url; a.t0 = t; }
+    return { im: a.im, url: a.url, prev: a.prev, prevUrl: a.prevUrl, p: ease((t - a.t0) / 700) };
+  }
+
+  // ---------------------------------------------------------------- vinyl record
+  // The disc (grooves, label, artwork) is drawn once into an offscreen canvas and only rotated per frame;
+  // reflections and the tonearm are drawn on top and do not turn, which is what makes it read as a real record.
+  const vinyl = new WeakMap();
   function seeded(n) { let x = n || 1; return () => { x = (x * 16807) % 2147483647; return x / 2147483647; }; }
-  function bakeDisc(D, art, label, sub) {
+  function bakeDisc(D, art, url, label, sub, col) {
     const c = document.createElement('canvas'); c.width = c.height = D;
     const g = c.getContext('2d'), R = D / 2, rnd = seeded(D + (label || '').length * 131);
     g.translate(R, R);
     const base = g.createRadialGradient(0, 0, R * 0.3, 0, 0, R);
     base.addColorStop(0, '#16161a'); base.addColorStop(0.7, '#0d0d10'); base.addColorStop(1, '#060608');
-    g.fillStyle = base; g.beginPath(); g.arc(0, 0, R, 0, Math.PI * 2); g.fill();
+    g.fillStyle = base; g.beginPath(); g.arc(0, 0, R, 0, TAU); g.fill();
     // grooves: hundreds of fine rings, a few quiet bands between tracks
     const lab = R * 0.34, step = Math.max(1, D / 520);
     const bands = [0.52, 0.64, 0.75, 0.86].map(f => R * f);
@@ -59,29 +161,27 @@
     for (let r = lab + R * 0.05; r < R * 0.965; r += step) {
       const inBand = bands.some(b => Math.abs(r - b) < step * 2.5);
       g.strokeStyle = inBand ? 'rgba(0,0,0,.55)' : `rgba(255,255,255,${(0.025 + rnd() * 0.04).toFixed(3)})`;
-      g.beginPath(); g.arc(0, 0, r, 0, Math.PI * 2); g.stroke();
+      g.beginPath(); g.arc(0, 0, r, 0, TAU); g.stroke();
       // each groove is a lit ridge with a shadowed valley beside it, so the surface reads as cut, not printed
-      if (!inBand) { g.strokeStyle = 'rgba(0,0,0,.32)'; g.beginPath(); g.arc(0, 0, r + step * 0.5, 0, Math.PI * 2); g.stroke(); }
+      if (!inBand) { g.strokeStyle = 'rgba(0,0,0,.32)'; g.beginPath(); g.arc(0, 0, r + step * 0.5, 0, TAU); g.stroke(); }
     }
     // the quiet bands between tracks sit lower: a bright outer edge where the light catches the step
     g.lineWidth = Math.max(0.6, step * 0.7);
-    for (const b of bands) { g.strokeStyle = 'rgba(255,255,255,.09)'; g.beginPath(); g.arc(0, 0, b + step * 2.8, 0, Math.PI * 2); g.stroke(); }
+    for (const b of bands) { g.strokeStyle = 'rgba(255,255,255,.09)'; g.beginPath(); g.arc(0, 0, b + step * 2.8, 0, TAU); g.stroke(); }
     // uneven pressing: faint arcs so the turning disc is visible, as on a real record under light
     for (let k = 0; k < 7; k++) {
-      const r = lab + R * 0.08 + rnd() * R * 0.55, a = rnd() * Math.PI * 2;
+      const r = lab + R * 0.08 + rnd() * R * 0.55, a = rnd() * TAU;
       g.strokeStyle = `rgba(255,255,255,${(0.05 + rnd() * 0.05).toFixed(3)})`; g.lineWidth = step * (1 + rnd() * 2);
       g.beginPath(); g.arc(0, 0, r, a, a + 0.5 + rnd() * 1.2); g.stroke();
     }
-    // lead-in rim
-    g.strokeStyle = 'rgba(255,255,255,.12)'; g.lineWidth = step * 1.5; g.beginPath(); g.arc(0, 0, R * 0.985, 0, Math.PI * 2); g.stroke();
+    g.strokeStyle = 'rgba(255,255,255,.12)'; g.lineWidth = step * 1.5; g.beginPath(); g.arc(0, 0, R * 0.985, 0, TAU); g.stroke();
     // label: the current cover, or a typographic label with the artist and title
-    g.save(); g.beginPath(); g.arc(0, 0, lab, 0, Math.PI * 2); g.clip();
+    g.save(); g.beginPath(); g.arc(0, 0, lab, 0, TAU); g.clip();
     if (art) {
-      const s = Math.max((lab * 2) / art.naturalWidth, (lab * 2) / art.naturalHeight);
-      g.drawImage(art, -art.naturalWidth * s / 2, -art.naturalHeight * s / 2, art.naturalWidth * s, art.naturalHeight * s);
+      drawCover(g, art, url, -lab, -lab, lab * 2);
       g.fillStyle = 'rgba(0,0,0,.12)'; g.fillRect(-lab, -lab, lab * 2, lab * 2);
     } else {
-      const lg = g.createLinearGradient(-lab, -lab, lab, lab); lg.addColorStop(0, '#7f1d2d'); lg.addColorStop(1, '#3b1d5c');
+      const lg = g.createLinearGradient(-lab, -lab, lab, lab); lg.addColorStop(0, rgba(mix(col.a, [10, 20, 50], 0.55), 1)); lg.addColorStop(1, rgba(mix(col.b, [10, 10, 40], 0.6), 1));
       g.fillStyle = lg; g.fillRect(-lab, -lab, lab * 2, lab * 2);
       g.fillStyle = 'rgba(255,255,255,.92)'; g.textAlign = 'center'; g.textBaseline = 'middle';
       const fit = (txt, px, w) => { g.font = `600 ${px}px "Segoe UI Variable Display","Segoe UI",sans-serif`; while (g.measureText(txt).width > w && px > 8) { px -= 1; g.font = `600 ${px}px "Segoe UI Variable Display","Segoe UI",sans-serif`; } };
@@ -95,19 +195,18 @@
     g.restore();
     const lip = g.createRadialGradient(0, 0, lab, 0, 0, lab + R * 0.04);
     lip.addColorStop(0, 'rgba(0,0,0,.55)'); lip.addColorStop(1, 'rgba(0,0,0,0)');
-    g.fillStyle = lip; g.beginPath(); g.arc(0, 0, lab + R * 0.04, 0, Math.PI * 2); g.arc(0, 0, lab, 0, Math.PI * 2, true); g.fill('evenodd');
+    g.fillStyle = lip; g.beginPath(); g.arc(0, 0, lab + R * 0.04, 0, TAU); g.arc(0, 0, lab, 0, TAU, true); g.fill('evenodd');
     g.strokeStyle = 'rgba(255,255,255,.16)'; g.lineWidth = Math.max(1, step); g.beginPath(); g.arc(0, 0, lab - step * 0.5, Math.PI * 1.05, Math.PI * 1.75); g.stroke();
-    // spindle hole
-    g.fillStyle = '#d8d8dc'; g.beginPath(); g.arc(0, 0, R * 0.022, 0, Math.PI * 2); g.fill();
-    g.fillStyle = '#222'; g.beginPath(); g.arc(0, 0, R * 0.012, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#d8d8dc'; g.beginPath(); g.arc(0, 0, R * 0.022, 0, TAU); g.fill();
+    g.fillStyle = '#222'; g.beginPath(); g.arc(0, 0, R * 0.012, 0, TAU); g.fill();
     return c;
   }
-  function drawVinyl(ctx, w, h, o, canvas, dpr) {
-    let st = vinyl.get(canvas);
-    if (!st) { st = { a: 0, last: 0, arm: 0, key: '', disc: null }; vinyl.set(canvas, st); }
-    const t = o.t || 0, dt = st.last ? Math.min(0.1, (t - st.last) / 1000) : 0; st.last = t;
-    if (o.playing) st.a = (st.a + dt * ((o.rpm || 33.3) / 60) * Math.PI * 2 * (o.speed || 1)) % (Math.PI * 2);
-    st.arm += ((o.playing ? 1 : 0) - st.arm) * Math.min(1, dt * 4);   // the arm swings over the record and back
+  function drawVinyl(ctx, w, h, o, canvas, dpr, st, col, dt) {
+    let vs = vinyl.get(canvas);
+    if (!vs) { vs = { a: 0, arm: 0, key: '', disc: null, prev: null, t0: 0 }; vinyl.set(canvas, vs); }
+    const t = o.t || 0;
+    if (o.playing) vs.a = (vs.a + dt * ((o.rpm || 33.3) / 60) * TAU * (o.speed || 1)) % TAU;
+    vs.arm += ((o.playing ? 1 : 0) - vs.arm) * Math.min(1, dt * 4);   // the arm swings over the record and back
     const light = o.light == null ? 0.6 : o.light, bg = o.bg || 'deck', sh = o.shadow == null ? 0.6 : o.shadow;
     // camera angle (degrees) from the 3D view: edges show thickness on the near side, reflections follow the yaw
     const tiltK = Math.sin(((o.camTilt || 0) * Math.PI) / 180), yawK = Math.sin(((o.camYaw || 0) * Math.PI) / 180);
@@ -116,123 +215,343 @@
     const cx = w / 2 - (deck ? box * 0.06 : 0), cy = h / 2, R = deck ? box * 0.41 : box * 0.48;
     if (bg === 'glow') {
       const gl = ctx.createRadialGradient(cx, cy, R * 0.6, cx, cy, R * 1.6);
-      gl.addColorStop(0, 'rgba(160,30,50,.35)'); gl.addColorStop(1, 'transparent'); ctx.fillStyle = gl; ctx.fillRect(0, 0, w, h);
+      gl.addColorStop(0, rgba(col.a, 0.18 + st.e.bass * 0.3 * (o.glow == null ? 1 : o.glow))); gl.addColorStop(1, rgba(col.b, 0)); ctx.fillStyle = gl; ctx.fillRect(0, 0, w, h);
     }
     if (deck) {
       const dw = box * 1.12, dh = box * 0.98, dx = w / 2 - dw / 2, dy = cy - dh / 2, rr = box * 0.035;
       ctx.save(); ctx.shadowColor = `rgba(0,0,0,${sh.toFixed(2)})`; ctx.shadowBlur = 40 * dpr; ctx.shadowOffsetY = (18 + 24 * tiltK) * dpr;
-      // plinth side: a darker slab below the top face, deeper as the camera tilts
       const th = box * (0.015 + 0.05 * tiltK);
       ctx.fillStyle = '#0b0809'; ctx.beginPath(); ctx.roundRect ? ctx.roundRect(dx - yawK * th, dy + th, dw, dh, rr) : ctx.rect(dx, dy + th, dw, dh); ctx.fill();
       ctx.shadowColor = 'transparent';
       const pg = ctx.createLinearGradient(dx, dy, dx, dy + dh); pg.addColorStop(0, '#2a1e20'); pg.addColorStop(1, '#141012');
       ctx.fillStyle = pg; ctx.beginPath(); ctx.roundRect ? ctx.roundRect(dx, dy, dw, dh, rr) : ctx.rect(dx, dy, dw, dh); ctx.fill(); ctx.restore();
       ctx.strokeStyle = 'rgba(255,255,255,.07)'; ctx.lineWidth = dpr; ctx.beginPath(); ctx.roundRect ? ctx.roundRect(dx + 0.5, dy + 0.5, dw - 1, dh - 1, rr) : ctx.rect(dx, dy, dw, dh); ctx.stroke();
-      // platter
-      ctx.fillStyle = '#0a0a0b'; ctx.beginPath(); ctx.arc(cx, cy, R * 1.04, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,.08)'; ctx.beginPath(); ctx.arc(cx, cy, R * 1.04, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = '#0a0a0b'; ctx.beginPath(); ctx.arc(cx, cy, R * 1.04, 0, TAU); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,.08)'; ctx.beginPath(); ctx.arc(cx, cy, R * 1.04, 0, TAU); ctx.stroke();
     } else {
       ctx.save(); ctx.shadowColor = `rgba(0,0,0,${(sh * 0.92).toFixed(2)})`; ctx.shadowBlur = 30 * dpr; ctx.shadowOffsetY = (12 + 20 * tiltK) * dpr;
-      ctx.fillStyle = '#08080a'; ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+      ctx.fillStyle = '#08080a'; ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fill(); ctx.restore();
     }
-    // disc, rebuilt only when its size or label changes
-    const D = Math.max(64, Math.round(R * 2)), art = image(o.art);
-    const key = `${D}|${o.art || ''}|${art ? 1 : 0}|${o.label || ''}`;
-    if (st.key !== key) { st.disc = bakeDisc(D, art, o.label, o.sub); st.key = key; }
-    // record edge: a thin dark rim offset toward the viewer, so the disc reads as a slab, not a sticker
+    // disc, rebuilt only when its size or label changes; a new label fades in over the old one
+    const D = Math.max(64, Math.round(R * 2)), art = image(o.art), crop = root.FrostArt ? String(root.FrostArt.cropOf(o.art) || '') : '';
+    const key = `${o.art || ''}|${art ? 1 : 0}|${crop}|${o.label || ''}`;
+    if (vs.key !== key || !vs.disc || vs.disc.width !== D) {
+      const sameSong = vs.key === key;
+      if (vs.disc && !sameSong) { vs.prev = vs.disc; vs.t0 = t; }
+      vs.disc = bakeDisc(D, art, o.art, o.label, o.sub, col); vs.key = key;
+    }
     const et = R * (0.008 + 0.03 * tiltK);
-    if (et > 0.5) { ctx.fillStyle = '#030304'; ctx.beginPath(); ctx.arc(cx - yawK * et, cy + et, R, 0, Math.PI * 2); ctx.fill();
+    if (et > 0.5) { ctx.fillStyle = '#030304'; ctx.beginPath(); ctx.arc(cx - yawK * et, cy + et, R, 0, TAU); ctx.fill();
       ctx.strokeStyle = 'rgba(255,255,255,.06)'; ctx.lineWidth = dpr; ctx.beginPath(); ctx.arc(cx - yawK * et, cy + et, R - dpr, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke(); }
-    ctx.save(); ctx.translate(cx, cy); ctx.rotate(st.a); ctx.drawImage(st.disc, -D / 2, -D / 2); ctx.restore();
+    ctx.save(); ctx.translate(cx, cy); ctx.rotate(vs.a); ctx.drawImage(vs.disc, -D / 2, -D / 2, D, D);
+    if (vs.prev) { const p = ease((t - vs.t0) / 700); if (p >= 1) vs.prev = null; else { ctx.globalAlpha = 1 - p; ctx.drawImage(vs.prev, -D / 2, -D / 2, D, D); ctx.globalAlpha = 1; } }
+    ctx.restore();
+    // the rim catches the music's colour on the beat
+    const gk = o.glow == null ? 1 : o.glow;
+    if (gk > 0 && st.e.bass > 0.02) {
+      ctx.save(); ctx.strokeStyle = rgba(col.a, Math.min(0.55, st.e.bass * 0.7 * gk)); ctx.lineWidth = R * 0.012; ctx.shadowColor = rgba(col.a, 0.9); ctx.shadowBlur = R * 0.12 * gk;
+      ctx.beginPath(); ctx.arc(cx, cy, R * 0.995, 0, TAU); ctx.stroke(); ctx.restore();
+    }
     // fixed reflections: two soft wedges of light that stay put while the record turns
     if (light > 0 && ctx.createConicGradient) {
       const cg = ctx.createConicGradient(-Math.PI / 4 + yawK * 0.9 - tiltK * 0.3, cx, cy), a = (0.16 * light).toFixed(3), z = 'rgba(255,255,255,0)';
       cg.addColorStop(0, z); cg.addColorStop(0.06, `rgba(255,255,255,${a})`); cg.addColorStop(0.13, z);
-      cg.addColorStop(0.5, z); cg.addColorStop(0.56, `rgba(255,240,240,${(a * 0.7).toFixed(3)})`); cg.addColorStop(0.63, z); cg.addColorStop(1, z);
-      ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R * 0.985, 0, Math.PI * 2); ctx.arc(cx, cy, R * 0.36, 0, Math.PI * 2, true); ctx.clip('evenodd');
+      cg.addColorStop(0.5, z); cg.addColorStop(0.56, `rgba(240,248,255,${(a * 0.7).toFixed(3)})`); cg.addColorStop(0.63, z); cg.addColorStop(1, z);
+      ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R * 0.985, 0, TAU); ctx.arc(cx, cy, R * 0.36, 0, TAU, true); ctx.clip('evenodd');
       ctx.fillStyle = cg; ctx.fillRect(cx - R, cy - R, R * 2, R * 2); ctx.restore();
       const rim = ctx.createRadialGradient(cx - R * 0.3, cy - R * 0.4, R * 0.1, cx, cy, R);
       rim.addColorStop(0, `rgba(255,255,255,${(0.05 * light).toFixed(3)})`); rim.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = rim; ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = rim; ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fill();
     }
     if (deck) {
       // tonearm: pivot top-right, resting beside the record when paused
       const px = cx + R * 1.18, py = cy - R * 0.92, len = R * 1.28;
       // played, the stylus starts at the lead-in (about 0.9 R) and works inward with the song's progress
-      const rest = Math.PI * 0.48, play = Math.PI * (0.592 + 0.09 * Math.min(1, Math.max(0, o.progress || 0)));
-      const ang = rest + (play - rest) * st.arm;
+      const rest = Math.PI * 0.48, play = Math.PI * (0.592 + 0.09 * clamp(o.progress || 0, 0, 1));
+      const ang = rest + (play - rest) * vs.arm;
       const hx = px + Math.cos(ang) * len, hy = py + Math.sin(ang) * len;
       const metal = (x0, y0, x1, y1) => { const g = ctx.createLinearGradient(x0, y0, x1, y1); g.addColorStop(0, '#f2f2f4'); g.addColorStop(0.5, '#9a9aa2'); g.addColorStop(1, '#d4d4da'); return g; };
       ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = 10 * dpr; ctx.shadowOffsetX = 4 * dpr; ctx.shadowOffsetY = 6 * dpr;
-      ctx.fillStyle = metal(px - R * 0.1, py - R * 0.1, px + R * 0.1, py + R * 0.1); ctx.beginPath(); ctx.arc(px, py, R * 0.1, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = metal(px - R * 0.1, py - R * 0.1, px + R * 0.1, py + R * 0.1); ctx.beginPath(); ctx.arc(px, py, R * 0.1, 0, TAU); ctx.fill();
       ctx.strokeStyle = metal(px, py, hx, hy); ctx.lineCap = 'round'; ctx.lineWidth = R * 0.03;
       ctx.beginPath(); ctx.moveTo(px - Math.cos(ang) * R * 0.18, py - Math.sin(ang) * R * 0.18); ctx.lineTo(hx, hy); ctx.stroke();
-      ctx.fillStyle = '#3a3a40'; ctx.beginPath(); ctx.arc(px - Math.cos(ang) * R * 0.2, py - Math.sin(ang) * R * 0.2, R * 0.055, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#3a3a40'; ctx.beginPath(); ctx.arc(px - Math.cos(ang) * R * 0.2, py - Math.sin(ang) * R * 0.2, R * 0.055, 0, TAU); ctx.fill();
       ctx.translate(hx, hy); ctx.rotate(ang + Math.PI / 2 + 0.35); ctx.fillStyle = '#d8d8de'; ctx.fillRect(-R * 0.035, -R * 0.02, R * 0.07, R * 0.12);
       ctx.restore();
-      ctx.fillStyle = `rgba(239,68,68,${o.playing ? 0.9 : 0.25})`; ctx.beginPath(); ctx.arc(cx - R * 1.02, cy + R * 0.98, R * 0.025, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = o.playing ? rgba(col.a, 0.95) : 'rgba(150,170,200,.25)'; ctx.beginPath(); ctx.arc(cx - R * 1.02, cy + R * 0.98, R * 0.025, 0, TAU); ctx.fill();
     }
   }
-  /** o: { mode, intensity (0.5..2), freq, wave, dpr, speed; vinyl: art, label, sub, playing, rpm, size, light, bg } */
+
+  // ---------------------------------------------------------------- Spectrum: mirrored bars, bass at the centre
+  function drawBars(ctx, w, h, o, st, col, dpr, dt) {
+    const half = clamp(Math.floor(w / (10 * dpr) / 2), 12, 64), v = analyse(st, o, half, dt);
+    const center = o.align === 'center', n = half * 2;
+    const slot = w / n, gap = Math.max(1.2 * dpr, slot * 0.26), bw = slot - gap, r = Math.min(bw / 2, 4 * dpr);
+    const base = center ? h * 0.5 : h * 0.74, maxH = (center ? h * 0.47 : h * 0.7) * (o.scale || 1), gk = o.glow == null ? 1 : o.glow;
+    const bars = new Path2D(), refl = new Path2D(), caps = new Path2D();
+    for (let j = 0; j < n; j++) {
+      const i = j < half ? half - 1 - j : j - half, x = j * slot + gap / 2;
+      const bh = Math.max(1.5 * dpr, Math.min(1, v[i]) * maxH), ph = Math.min(1, st.peaks[i]) * maxH;
+      if (center) { bars.roundRect(x, base - bh, bw, bh * 2, r); caps.rect(x, base - ph - 3 * dpr, bw, 1.5 * dpr); caps.rect(x, base + ph + 1.5 * dpr, bw, 1.5 * dpr); }
+      else { bars.roundRect(x, base - bh, bw, bh, [r, r, 1, 1]); refl.rect(x, base + 2 * dpr, bw, bh * 0.42); caps.rect(x, base - ph - 3.5 * dpr, bw, 1.6 * dpr); }
+    }
+    // floor light under the bars: the background-transparency setting decides how much
+    const bgA = o.bgA == null ? 0.5 : o.bgA;
+    if (bgA > 0) { const fl = ctx.createRadialGradient(w / 2, base, 0, w / 2, base, w * 0.55); fl.addColorStop(0, rgba(col.a, 0.16 * bgA * (0.4 + st.e.level))); fl.addColorStop(1, rgba(col.a, 0)); ctx.fillStyle = fl; ctx.fillRect(0, 0, w, h); }
+    const hg = ctx.createLinearGradient(0, 0, w, 0);
+    hg.addColorStop(0, rgba(col.b, 0.9)); hg.addColorStop(0.5, rgba(mix(col.a, col.c, 0.25), 1)); hg.addColorStop(1, rgba(col.b, 0.9));
+    ctx.save(); ctx.fillStyle = hg; ctx.shadowColor = rgba(col.a, 0.75); ctx.shadowBlur = 14 * dpr * gk; ctx.fill(bars); ctx.restore();
+    // a cold sheen down each bar: brightest at the top edge
+    const vg = ctx.createLinearGradient(0, base - maxH, 0, base);
+    vg.addColorStop(0, 'rgba(255,255,255,.28)'); vg.addColorStop(0.35, 'rgba(255,255,255,.06)'); vg.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = vg; ctx.fill(bars);
+    if (!center) {
+      const rg = ctx.createLinearGradient(0, base, 0, base + maxH * 0.42); rg.addColorStop(0, rgba(col.a, 0.26)); rg.addColorStop(1, rgba(col.a, 0));
+      ctx.fillStyle = rg; ctx.fill(refl);
+      const bl = ctx.createLinearGradient(0, 0, w, 0); bl.addColorStop(0, rgba(col.c, 0)); bl.addColorStop(0.5, rgba(col.c, 0.45)); bl.addColorStop(1, rgba(col.c, 0));
+      ctx.fillStyle = bl; ctx.fillRect(0, base, w, Math.max(1, dpr));
+    }
+    ctx.fillStyle = rgba(col.c, 0.85); ctx.fill(caps);
+  }
+
+  // ---------------------------------------------------------------- Waveform: a liquid ribbon with fading echoes
+  function drawWave(ctx, w, h, o, st, col, dpr, dt) {
+    analyse(st, o, 32, dt);
+    const d = o.wave, m = clamp(Math.floor(w / (5 * dpr)), 48, 220);
+    if (!st.wv || st.wv.length !== m) { st.wv = new Float32Array(m); st.hist = []; }
+    let rms = 0;
+    const raw = new Float32Array(m);
+    if (d && d.length) {
+      const step = d.length / m;
+      for (let i = 0; i < m; i++) { let s = 0, c = 0; for (let k = Math.floor(i * step); k < Math.floor((i + 1) * step); k++) { s += d[k] - 128; c++; } raw[i] = c ? s / c / 128 : 0; rms += raw[i] * raw[i]; }
+      rms = Math.sqrt(rms / m);
+    }
+    st.waveLv = Math.max(rms, st.waveLv - dt * 0.1);
+    const gain = Math.min(5, 0.42 / Math.max(0.06, st.waveLv)) * (o.intensity || 1);
+    const sm = 1 - Math.pow(1 - (o.calm ? 0.25 : 0.5), dt * 60);
+    for (let i = 0; i < m; i++) st.wv[i] += (raw[i] * gain - st.wv[i]) * sm;
+    const cy = o.align === 'bottom' ? h * 0.62 : h / 2, amp = h * 0.42 * (o.scale || 1), gk = o.glow == null ? 1 : o.glow;
+    const pts = (arr, k) => { const p = []; for (let i = 0; i < m; i++) { const x = (i / (m - 1)) * w, taper = Math.pow(Math.sin(Math.PI * i / (m - 1)), 0.7); p.push([x, cy + clamp(arr[i], -1.2, 1.2) * amp * taper * k]); } return p; };
+    // echoes: the shape a moment ago, fainter and flatter, for depth
+    if ((st.histTick = (st.histTick || 0) + dt) > 0.06) { st.histTick = 0; st.hist.unshift(Float32Array.from(st.wv)); if (st.hist.length > 3) st.hist.pop(); }
+    st.hist.forEach((arr, j) => {
+      const pth = new Path2D(), p = pts(arr, 0.86 - j * 0.14); pth.moveTo(p[0][0], p[0][1]); curve(pth, p, false);
+      ctx.strokeStyle = rgba(col.b, 0.22 - j * 0.06); ctx.lineWidth = (1.6 - j * 0.3) * dpr; ctx.stroke(pth);
+    });
+    const main = pts(st.wv, 1), mirror = main.map(([x, y]) => [x, 2 * cy - y]);
+    const ribbon = new Path2D(); ribbon.moveTo(0, cy); curve(ribbon, main, false); ribbon.lineTo(w, cy); curve(ribbon, mirror.slice().reverse(), false); ribbon.closePath();
+    const fg = ctx.createLinearGradient(0, cy - amp, 0, cy + amp);
+    fg.addColorStop(0, rgba(col.a, 0)); fg.addColorStop(0.5, rgba(col.a, 0.2 + st.e.level * 0.15)); fg.addColorStop(1, rgba(col.b, 0));
+    ctx.fillStyle = fg; ctx.fill(ribbon);
+    const line = new Path2D(); line.moveTo(main[0][0], main[0][1]); curve(line, main, false);
+    const lg = ctx.createLinearGradient(0, 0, w, 0); lg.addColorStop(0, rgba(col.b, 0.2)); lg.addColorStop(0.3, rgba(col.a, 1)); lg.addColorStop(0.5, rgba(col.c, 1)); lg.addColorStop(0.7, rgba(col.a, 1)); lg.addColorStop(1, rgba(col.b, 0.2));
+    ctx.save(); ctx.strokeStyle = lg; ctx.lineWidth = 2.4 * dpr; ctx.lineJoin = 'round'; ctx.shadowColor = rgba(col.a, 0.9); ctx.shadowBlur = 16 * dpr * gk; ctx.stroke(line); ctx.restore();
+    const ml = new Path2D(); ml.moveTo(mirror[0][0], mirror[0][1]); curve(ml, mirror, false);
+    ctx.strokeStyle = rgba(col.b, 0.35); ctx.lineWidth = 1.2 * dpr; ctx.stroke(ml);
+  }
+
+  // ---------------------------------------------------------------- Aurora: layered light curtains over the spectrum
+  function drawAurora(ctx, w, h, o, st, col, dpr, dt) {
+    const n = 56, v = analyse(st, o, n, dt), ph = st.phase, center = o.align === 'center';
+    const base = center ? h * 0.5 : h, maxH = (center ? h * 0.46 : h * 0.9) * (o.scale || 1), gk = o.glow == null ? 1 : o.glow;
+    const layers = [
+      { c: col.b, a: 0.42, f: x => 1.15 - x * 0.6, k: 0.9, sp: 0.7 },
+      { c: col.a, a: 0.5, f: () => 1, k: 1, sp: 1 },
+      { c: col.c, a: 0.32, f: x => 0.45 + x * 0.9, k: 0.75, sp: 1.4 },
+    ];
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    layers.forEach((L, li) => {
+      const pts = [];
+      for (let i = 0; i < n; i++) {
+        const x = i / (n - 1), s = (v[Math.max(0, i - 1)] + v[i] * 2 + v[Math.min(n - 1, i + 1)]) / 4;
+        const und = o.calm ? 1 : 0.86 + 0.14 * Math.sin(ph * L.sp * 1.6 + x * 7 + li * 2);
+        pts.push([x * w, base - Math.min(1, s * L.f(x) * L.k) * maxH * und]);
+      }
+      const p = new Path2D(); p.moveTo(0, base); curve(p, pts, false); p.lineTo(w, base); p.closePath();
+      const g = ctx.createLinearGradient(0, base - maxH, 0, base);
+      g.addColorStop(0, rgba(L.c, 0)); g.addColorStop(0.45, rgba(L.c, L.a * 0.55)); g.addColorStop(1, rgba(L.c, L.a));
+      ctx.fillStyle = g; ctx.fill(p);
+      if (center) { ctx.save(); ctx.translate(0, base * 2); ctx.scale(1, -1); ctx.globalAlpha = 0.45; ctx.fill(p); ctx.restore(); }
+      if (li === 1) {
+        const edge = new Path2D(); edge.moveTo(pts[0][0], pts[0][1]); curve(edge, pts, false);
+        ctx.save(); ctx.strokeStyle = rgba(mix(col.a, col.c, 0.5), 0.8); ctx.lineWidth = 1.6 * dpr; ctx.shadowColor = rgba(col.a, 1); ctx.shadowBlur = 12 * dpr * gk; ctx.stroke(edge); ctx.restore();
+      }
+    });
+    // curtains: faint vertical rays where the spectrum is strong
+    const rays = 26;
+    for (let r = 0; r < rays; r++) {
+      const x = ((r + 0.5) / rays) * w, val = v[Math.floor((r / rays) * n)];
+      if (val < 0.08) continue;
+      const top = base - Math.min(1, val) * maxH * 1.05, g = ctx.createLinearGradient(0, top, 0, base);
+      g.addColorStop(0, rgba(col.c, 0)); g.addColorStop(0.3, rgba(col.c, 0.12 * val)); g.addColorStop(1, rgba(col.c, 0));
+      ctx.fillStyle = g; ctx.fillRect(x - 1.5 * dpr, top, 3 * dpr, base - top);
+    }
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------- Halo: the cover inside a ring of light
+  function drawHalo(ctx, w, h, o, st, col, dpr, dt) {
+    const half = 48, v = analyse(st, o, half, dt), e = st.e, gk = o.glow == null ? 1 : o.glow;
+    const cx = w / 2, cy = h / 2, R = Math.min(w, h) * 0.5 * (o.scale || 1) * 0.94;
+    const r0 = R * 0.46 * (1 + e.bass * 0.05), rot = o.calm ? 0 : st.phase * 0.12;
+    const bgA = o.bgA == null ? 0.5 : o.bgA;
+    if (bgA > 0) { const bg = ctx.createRadialGradient(cx, cy, r0 * 0.8, cx, cy, R * 1.15); bg.addColorStop(0, rgba(col.a, (0.12 + e.level * 0.25) * bgA)); bg.addColorStop(1, rgba(col.b, 0)); ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h); }
+    // spectrum ring: mirrored left/right so it stays balanced; bass at the top
+    const ring = (k, lift) => { const pts = []; for (let j = 0; j < half * 2; j++) { const i = j < half ? j : half * 2 - 1 - j, a = rot - Math.PI / 2 + (j / (half * 2)) * TAU, rr = r0 * 1.06 + Math.min(1, v[i]) * R * 0.44 * k + lift; pts.push([cx + Math.cos(a) * rr, cy + Math.sin(a) * rr]); } return pts; };
+    const outer = new Path2D(); curve(outer, ring(1, 0), true);
+    const inner = new Path2D(); inner.arc(cx, cy, r0 * 1.04, 0, TAU);
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    const rg = ctx.createRadialGradient(cx, cy, r0, cx, cy, R);
+    rg.addColorStop(0, rgba(col.a, 0.55)); rg.addColorStop(0.6, rgba(col.b, 0.28)); rg.addColorStop(1, rgba(col.b, 0));
+    const band = new Path2D(); band.addPath(outer); band.addPath(inner);
+    ctx.fillStyle = rg; ctx.fill(band, 'evenodd');
+    const echo = new Path2D(); curve(echo, ring(0.62, R * 0.02), true);
+    ctx.strokeStyle = rgba(col.b, 0.45); ctx.lineWidth = 1.2 * dpr; ctx.stroke(echo);
+    ctx.shadowColor = rgba(col.a, 1); ctx.shadowBlur = 18 * dpr * gk; ctx.strokeStyle = rgba(mix(col.a, col.c, 0.4), 0.95); ctx.lineWidth = 2 * dpr; ctx.stroke(outer);
+    ctx.restore();
+    // particles leave the ring where the highs are strongest
+    const cap = Math.round(80 * (o.particles == null ? 1 : o.particles) * (o.calm ? 0 : 1));
+    emitAndDraw(ctx, st, dt, cap, (e.treble * 1.6 + e.bass * 0.4) * cap * 0.9, () => {
+      const j = Math.floor(Math.random() * half), side = Math.random() < 0.5 ? 1 : -1, a = rot - Math.PI / 2 + side * (j / (half * 2)) * TAU, rr = r0 * 1.06 + Math.min(1, v[j]) * R * 0.44;
+      const sp = R * (0.12 + Math.random() * 0.25) * (0.5 + v[j]);
+      return { x: cx + Math.cos(a) * rr, y: cy + Math.sin(a) * rr, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0, max: 0.8 + Math.random() * 1.2, s: (1.5 + Math.random() * 2.5) * dpr, c: Math.random() < 0.6 ? col.c : col.a };
+    }, o.speed);
+    // the cover, round, with a lit rim
+    const art = artLayer(st, o.art, o.t || 0);
+    ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, r0, 0, TAU); ctx.clip();
+    const dg = ctx.createLinearGradient(cx - r0, cy - r0, cx + r0, cy + r0); dg.addColorStop(0, rgba(mix(col.a, [8, 14, 40], 0.6), 1)); dg.addColorStop(1, rgba(mix(col.b, [8, 10, 34], 0.65), 1));
+    ctx.fillStyle = dg; ctx.fillRect(cx - r0, cy - r0, r0 * 2, r0 * 2);
+    if (art.prev && art.p < 1) drawCover(ctx, art.prev, art.prevUrl, cx - r0, cy - r0, r0 * 2);
+    if (art.im) { ctx.globalAlpha = art.prev ? art.p : 1; drawCover(ctx, art.im, art.url, cx - r0, cy - r0, r0 * 2); ctx.globalAlpha = 1; }
+    const sh = ctx.createRadialGradient(cx - r0 * 0.35, cy - r0 * 0.4, r0 * 0.1, cx, cy, r0);
+    sh.addColorStop(0, 'rgba(255,255,255,.10)'); sh.addColorStop(0.75, 'rgba(0,0,0,0)'); sh.addColorStop(1, 'rgba(0,0,0,.35)');
+    ctx.fillStyle = sh; ctx.fillRect(cx - r0, cy - r0, r0 * 2, r0 * 2);
+    ctx.restore();
+    ctx.save(); ctx.strokeStyle = rgba(col.c, 0.35 + e.bass * 0.5); ctx.lineWidth = 1.6 * dpr; ctx.shadowColor = rgba(col.a, 0.9); ctx.shadowBlur = (8 + e.bass * 24) * dpr * gk;
+    ctx.beginPath(); ctx.arc(cx, cy, r0, 0, TAU); ctx.stroke(); ctx.restore();
+  }
+
+  // ---------------------------------------------------------------- Crystal: a six-fold ice crystal grown by the spectrum
+  function drawCrystal(ctx, w, h, o, st, col, dpr, dt) {
+    const n = 36, v = analyse(st, o, n, dt), e = st.e, gk = o.glow == null ? 1 : o.glow;
+    const cx = w / 2, cy = h / 2, R = Math.min(w, h) * 0.47 * (o.scale || 1), rot = o.calm ? 0 : st.phase * 0.06;
+    const bgA = o.bgA == null ? 0.5 : o.bgA;
+    if (bgA > 0) { const bg = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 1.1); bg.addColorStop(0, rgba(col.a, (0.1 + e.level * 0.3) * bgA)); bg.addColorStop(1, rgba(col.b, 0)); ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h); }
+    const spine = new Path2D(), branch = new Path2D(), tips = [];
+    // a kite-shaped facet from (x0,y0) along angle a, length L, half-width k*L
+    const shard = (p, x0, y0, a, L, k) => {
+      const c = Math.cos(a), s = Math.sin(a), nx = -s, ny = c, mx = x0 + c * L * 0.35, my = y0 + s * L * 0.35, wv = L * k;
+      p.moveTo(x0, y0); p.lineTo(mx + nx * wv, my + ny * wv); p.lineTo(x0 + c * L, y0 + s * L); p.lineTo(mx - nx * wv, my - ny * wv); p.closePath();
+      return [x0 + c * L, y0 + s * L];
+    };
+    const core = R * (0.1 + e.bass * 0.06), arms = 6, pairs = 5;
+    for (let k = 0; k < arms; k++) {
+      const a = rot + (k / arms) * TAU - Math.PI / 2, len = R * (0.42 + 0.5 * Math.min(1, e.level * 1.3));
+      tips.push(shard(spine, cx + Math.cos(a) * core * 0.6, cy + Math.sin(a) * core * 0.6, a, len, 0.07));
+      for (let j = 0; j < pairs; j++) {
+        const f = (j + 1) / (pairs + 1), bx = cx + Math.cos(a) * (core * 0.6 + len * f), by = cy + Math.sin(a) * (core * 0.6 + len * f);
+        const val = Math.min(1, v[Math.floor(f * (n - 1))] * 1.1), bl = R * 0.4 * val * (1 - f * 0.45);
+        if (bl < R * 0.02) continue;
+        tips.push(shard(branch, bx, by, a + Math.PI / 3, bl, 0.12));
+        tips.push(shard(branch, bx, by, a - Math.PI / 3, bl, 0.12));
+      }
+    }
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    const sg = ctx.createRadialGradient(cx, cy, 0, cx, cy, R);
+    sg.addColorStop(0, rgba(col.c, 0.95)); sg.addColorStop(0.5, rgba(col.a, 0.75)); sg.addColorStop(1, rgba(col.b, 0.5));
+    ctx.fillStyle = sg; ctx.shadowColor = rgba(col.a, 0.9); ctx.shadowBlur = 16 * dpr * gk; ctx.fill(spine);
+    const bg2 = ctx.createRadialGradient(cx, cy, R * 0.1, cx, cy, R);
+    bg2.addColorStop(0, rgba(col.a, 0.7)); bg2.addColorStop(1, rgba(col.b, 0.45));
+    ctx.fillStyle = bg2; ctx.shadowBlur = 10 * dpr * gk; ctx.fill(branch);
+    ctx.shadowBlur = 0; ctx.strokeStyle = rgba(col.c, 0.35); ctx.lineWidth = 0.8 * dpr; ctx.stroke(spine); ctx.stroke(branch);
+    // inner hexagonal plate, turning the other way with the mids
+    const plate = new Path2D(), pr = R * (0.2 + e.mid * 0.12), pa = -rot * 1.5;
+    for (let k = 0; k < 6; k++) { const a = pa + (k / 6) * TAU; k ? plate.lineTo(cx + Math.cos(a) * pr, cy + Math.sin(a) * pr) : plate.moveTo(cx + Math.cos(a) * pr, cy + Math.sin(a) * pr); }
+    plate.closePath();
+    ctx.fillStyle = rgba(col.a, 0.1 + e.mid * 0.25); ctx.fill(plate); ctx.strokeStyle = rgba(col.c, 0.4 + e.mid * 0.4); ctx.lineWidth = 1.2 * dpr; ctx.stroke(plate);
+    const cg = ctx.createRadialGradient(cx, cy, 0, cx, cy, core * 1.6); cg.addColorStop(0, 'rgba(255,255,255,.95)'); cg.addColorStop(0.4, rgba(col.c, 0.6)); cg.addColorStop(1, rgba(col.a, 0));
+    ctx.fillStyle = cg; ctx.fillRect(cx - core * 1.6, cy - core * 1.6, core * 3.2, core * 3.2);
+    // glints on the tips with the highs
+    const gl = (o.particles == null ? 1 : o.particles) * Math.min(1, e.treble * 2.2);
+    if (gl > 0.05) { const sp = sprite(col.c); ctx.globalAlpha = Math.min(1, gl); for (const [x, y] of tips) { const s = (4 + 10 * e.treble) * dpr; ctx.drawImage(sp, x - s, y - s, s * 2, s * 2); } ctx.globalAlpha = 1; }
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------- Nebula: drifting light that the music feeds
+  function drawNebula(ctx, w, h, o, st, col, dpr, dt) {
+    analyse(st, o, 32, dt);
+    const e = st.e, ph = st.phase, m = Math.max(w, h), k = o.scale || 1, bgA = o.bgA == null ? 0.5 : o.bgA;
+    const orb = (x, y, r, c, a) => { if (a < 0.01) return; const g = ctx.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, rgba(c, a)); g.addColorStop(1, rgba(c, 0)); ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2); };
+    const drift = o.calm ? 0 : 1;
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    // three clouds of light: bass the largest and lowest, mids to the side, treble a small bright core above;
+    // a faint rest level keeps the room lit between notes, the music swells it
+    const lv = 0.6 + bgA * 0.8;
+    orb(w * (0.32 + Math.sin(ph * 0.21) * 0.08 * drift), h * (0.6 + Math.cos(ph * 0.17) * 0.06 * drift), m * (0.3 + e.bass * 0.4) * k, col.a, (0.12 + e.bass * 0.75) * lv);
+    orb(w * (0.7 + Math.cos(ph * 0.18) * 0.08 * drift), h * (0.4 + Math.sin(ph * 0.23) * 0.06 * drift), m * (0.26 + e.mid * 0.38) * k, col.b, (0.1 + e.mid * 0.7) * lv);
+    orb(w * 0.5, h * (0.3 + Math.sin(ph * 0.29) * 0.05 * drift), m * (0.12 + e.treble * 0.3) * k, col.c, e.treble * 0.6 * lv);
+    // a bass hit blooms a ring of light from the centre
+    const cap = Math.round(150 * (o.particles == null ? 1 : o.particles) * (o.calm ? 0.3 : 1));
+    if (cap && e.bass - st.bassAvg > 0.1 && (st.lastKick || 0) + 0.25 < (o.t || 0) / 1000) {
+      st.lastKick = (o.t || 0) / 1000;
+      for (let i = 0; i < 14 && st.parts.length < cap; i++) { const a = (i / 14) * TAU + Math.random() * 0.2, sp = m * (0.08 + e.bass * 0.18); st.parts.push({ x: w / 2, y: h / 2, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0, max: 1.4, s: 3 * dpr, c: col.c }); }
+    }
+    emitAndDraw(ctx, st, dt, cap, (e.mid * 0.7 + e.treble * 1.3) * cap * 0.5, () => {
+      const c = [col.a, col.b, col.c][Math.floor(Math.random() * 3)];
+      return { x: Math.random() * w, y: h * (0.2 + Math.random() * 0.8), vx: 0, vy: -m * (0.01 + Math.random() * 0.03), life: 0, max: 2 + Math.random() * 3, s: (1 + Math.random() * 2.6) * dpr, c, flow: true };
+    }, o.speed, p => { if (p.flow && !o.calm) { p.vx += Math.sin(p.y * 0.008 + ph) * m * 0.004; p.vx *= 0.98; p.vy -= m * 0.004 * (0.3 + e.bass * 2) * dt * 10; } });
+    ctx.restore();
+  }
+  // a pooled particle system: spawn `rate` per second up to `cap`, move, fade, draw as light
+  function emitAndDraw(ctx, st, dt, cap, rate, make, speed, step) {
+    const ps = st.parts;
+    if (cap > 0) { st.acc = (st.acc || 0) + rate * dt; while (st.acc >= 1 && ps.length < cap) { ps.push(make()); st.acc -= 1; } if (st.acc > 4) st.acc = 0; }
+    const sp = speed || 1;
+    let j = 0;
+    for (let i = 0; i < ps.length; i++) {
+      const p = ps[i]; p.life += dt;
+      if (p.life >= p.max) continue;
+      if (step) step(p);
+      p.x += p.vx * dt * sp; p.y += p.vy * dt * sp;
+      const f = p.life / p.max, a = f < 0.15 ? f / 0.15 : 1 - (f - 0.15) / 0.85, s = p.s * (1 + f * 0.6) * 3;
+      ctx.globalAlpha = a * 0.9; ctx.drawImage(sprite(p.c), p.x - s, p.y - s, s * 2, s * 2);
+      ps[j++] = p;
+    }
+    ps.length = j; ctx.globalAlpha = 1;
+  }
+
+  /** o: { mode, freq, wave, t, dpr, playing, colors {a,b,c} (rgb arrays), intensity, speed, bass, mid, treble,
+   *  glow, particles, scale, bgA, align ('bottom' | 'center'), calm (reduced motion); vinyl: art, label, sub,
+   *  rpm, size, light, bg, shadow, camYaw, camTilt, progress } */
   function draw(canvas, o) {
     const dpr = o.dpr || Math.min(2, root.devicePixelRatio || 1);
     const w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    const st = stateOf(canvas), mode = modeOf(o.mode), t = o.t || 0;
+    // a style change keeps the last frame and fades it out over the new one: no blank frame, no jump
+    if (st.mode && st.mode !== mode && canvas.width > 1) {
+      const snap = document.createElement('canvas'); snap.width = canvas.width; snap.height = canvas.height;
+      snap.getContext('2d').drawImage(canvas, 0, 0); st.fade = { c: snap, t0: t }; st.parts.length = 0;
+    }
+    st.mode = mode;
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, w, h);
-    const k = o.intensity || 1, col = palette(ctx, canvas);
-    const grad = (x0, y0, x1, y1) => { const g = ctx.createLinearGradient(x0, y0, x1, y1); g.addColorStop(0, col.a); g.addColorStop(1, col.b); return g; };
-    const mode = o.mode || 'bars';
-    if (mode === 'vinyl') { drawVinyl(ctx, w, h, o, canvas, dpr); return energy(o.freq); }
-    if (mode === 'bars') {
-      const n = Math.max(16, Math.min(96, Math.floor(w / (7 * dpr)))), v = bins(o.freq, n), gap = 2 * dpr, bw = (w - gap * (n - 1)) / n;
-      let pk = peaks.get(canvas); if (!pk || pk.length !== n) { pk = new Float32Array(n); peaks.set(canvas, pk); }
-      ctx.fillStyle = grad(0, h, 0, 0);
-      for (let i = 0; i < n; i++) {
-        const bh = Math.max(dpr, Math.min(1, v[i] * k) * h * 0.96);
-        pk[i] = Math.max(bh, pk[i] - h * 0.012 * (o.speed || 1));
-        const x = i * (bw + gap);
-        ctx.globalAlpha = 0.9; ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, h - bh, bw, bh, Math.min(bw / 2, 3 * dpr)) : ctx.rect(x, h - bh, bw, bh); ctx.fill();
-        ctx.globalAlpha = 0.5; ctx.fillRect(x, h - pk[i] - 2 * dpr, bw, 1.5 * dpr);
-      }
-      ctx.globalAlpha = 1;
-    } else if (mode === 'wave') {
-      const d = o.wave; ctx.lineWidth = 2.2 * dpr; ctx.strokeStyle = grad(0, 0, w, 0); ctx.shadowColor = col.a; ctx.shadowBlur = 10 * dpr;
-      ctx.beginPath();
-      const n = d && d.length ? d.length : 2;
-      for (let i = 0; i < n; i++) {
-        const y = d && d.length ? h / 2 + ((d[i] - 128) / 128) * (h / 2) * 0.9 * k : h / 2;
-        const x = (i / (n - 1)) * w;
-        i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
-      }
-      ctx.stroke(); ctx.shadowBlur = 0;
-    } else if (mode === 'circle') {
-      const n = 96, v = bins(o.freq, n / 2), cx = w / 2, cy = h / 2, r0 = Math.min(w, h) * 0.24;
-      const e = energy(o.freq);
-      ctx.beginPath(); ctx.arc(cx, cy, r0 * (0.92 + e.bass * 0.25 * k), 0, Math.PI * 2);
-      ctx.fillStyle = col.b; ctx.globalAlpha = 0.12 + e.bass * 0.25; ctx.fill(); ctx.globalAlpha = 1;
-      ctx.lineWidth = Math.max(2, (Math.PI * 2 * r0 / n) * 0.55); ctx.lineCap = 'round'; ctx.strokeStyle = grad(cx - r0, cy - r0, cx + r0, cy + r0);
-      for (let i = 0; i < n; i++) {
-        const val = v[i < n / 2 ? i : n - 1 - i], len = Math.min(Math.min(w, h) * 0.24, val * k * Math.min(w, h) * 0.26) + dpr;
-        const a = (i / n) * Math.PI * 2 - Math.PI / 2, c = Math.cos(a), s = Math.sin(a);
-        ctx.beginPath(); ctx.moveTo(cx + c * r0, cy + s * r0); ctx.lineTo(cx + c * (r0 + len), cy + s * (r0 + len)); ctx.stroke();
-      }
-    } else if (mode === 'spectrum') {
-      const n = 64, v = bins(o.freq, n);
-      const pts = []; for (let i = 0; i < n; i++) pts.push([(i / (n - 1)) * w, h - Math.min(1, v[i] * k) * h * 0.92]);
-      const path = () => { ctx.moveTo(0, h); ctx.lineTo(pts[0][0], pts[0][1]); for (let i = 1; i < n; i++) { const [x0, y0] = pts[i - 1], [x1, y1] = pts[i]; ctx.quadraticCurveTo(x0, y0, (x0 + x1) / 2, (y0 + y1) / 2); } ctx.lineTo(w, h); ctx.closePath(); };
-      ctx.beginPath(); path(); const g = ctx.createLinearGradient(0, 0, 0, h); g.addColorStop(0, col.a); g.addColorStop(1, 'transparent');
-      ctx.fillStyle = g; ctx.globalAlpha = 0.55; ctx.fill(); ctx.globalAlpha = 1; ctx.lineWidth = 2 * dpr; ctx.strokeStyle = grad(0, 0, w, 0); ctx.stroke();
-    } else if (mode === 'ambient') {
-      const e = energy(o.freq), t = (o.t || 0) / 1000 * (o.speed || 1);
-      const orb = (x, y, r, c, a) => { const g = ctx.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, c); g.addColorStop(1, 'transparent'); ctx.globalAlpha = a; ctx.fillStyle = g; ctx.fillRect(0, 0, w, h); };
-      const m = Math.max(w, h);
-      orb(w * (0.3 + Math.sin(t * 0.3) * 0.08), h * 0.55, m * (0.25 + e.bass * 0.45 * k), col.a, Math.min(0.85, 0.15 + e.bass * 0.9 * k));
-      orb(w * (0.7 + Math.cos(t * 0.25) * 0.08), h * 0.45, m * (0.2 + e.mid * 0.45 * k), col.b, Math.min(0.8, 0.12 + e.mid * 0.9 * k));
-      orb(w * 0.5, h * (0.3 + Math.sin(t * 0.4) * 0.06), m * (0.12 + e.treble * 0.4 * k), '#e0f2fe', Math.min(0.5, e.treble * 0.8 * k));
-      ctx.globalAlpha = 1;
+    const dt = st.last ? clamp((t - st.last) / 1000, 0, 0.1) : 1 / 30; st.last = t;
+    st.phase += dt * (o.speed || 1) * (o.calm ? 0 : 1);
+    const c = o.colors || FROST, col = { a: c.a || FROST.a, b: c.b || FROST.b, c: c.c || FROST.c };
+    if (mode === 'vinyl') { analyse(st, o, 24, dt); drawVinyl(ctx, w, h, o, canvas, dpr, st, col, dt); }
+    else if (mode === 'bars') drawBars(ctx, w, h, o, st, col, dpr, dt);
+    else if (mode === 'wave') drawWave(ctx, w, h, o, st, col, dpr, dt);
+    else if (mode === 'spectrum') drawAurora(ctx, w, h, o, st, col, dpr, dt);
+    else if (mode === 'circle') drawHalo(ctx, w, h, o, st, col, dpr, dt);
+    else if (mode === 'crystal') drawCrystal(ctx, w, h, o, st, col, dpr, dt);
+    else drawNebula(ctx, w, h, o, st, col, dpr, dt);
+    if (st.fade) {
+      const p = (t - st.fade.t0) / 450;
+      if (p >= 1 || p < 0) st.fade = null;
+      else { ctx.globalAlpha = 1 - ease(p); ctx.drawImage(st.fade.c, 0, 0, w, h); ctx.globalAlpha = 1; }
     }
-    return energy(o.freq);
+    return { bass: st.e.bass, mid: st.e.mid, treble: st.e.treble, level: st.e.level };
   }
-  root.FrostViz = { MODES, draw, energy, bins };
+  root.FrostViz = { MODES, KIND, modeOf, draw, energy, bins, FROST };
 })(window);

@@ -37,7 +37,8 @@ function render() {
   const root = document.documentElement;
   root.classList.toggle('light', st.theme === 'light');
   if (root.dataset.mode !== st.mode) root.dataset.mode = st.mode || 'standard';
-  if (st.dyn) root.style.setProperty('--dyn', st.dyn); else root.style.removeProperty('--dyn');
+  // the same accents as the main window (palette or song colours); the CSS glides between them
+  if (st.accents) { root.style.setProperty('--accent', st.accents.a); root.style.setProperty('--violet', st.accents.b); root.style.setProperty('--accent-3', st.accents.c); }
   $('#shell').classList.toggle('empty', !st.has);
   $('#t').textContent = st.title; $('#a').textContent = st.artist || (st.has ? '' : 'Frost');
   $('#t').title = st.title; $('#a').title = st.artist;
@@ -77,7 +78,17 @@ function render() {
   progress();
   loop();
 }
-const round = () => st && ['vinyl', 'circle'].includes(st.vizMode);
+const round = () => st && FrostViz.KIND[FrostViz.modeOf(st.vizMode)] === 'stage';
+// the visualizer's colours glide to the main window's over about a second, as they do there
+let vcol = null;
+function vizColors(dt) {
+  const to = st.colors;
+  if (!to) return null;
+  if (!vcol) vcol = { a: to.a.slice(), b: to.b.slice(), c: to.c.slice() };
+  const k = 1 - Math.pow(0.02, dt);   // ~98 % of the way in one second
+  for (const n of ['a', 'b', 'c']) for (let i = 0; i < 3; i++) vcol[n][i] += (to[n][i] - vcol[n][i]) * k;
+  return vcol;
+}
 function progress() {
   if (!st) return;
   const pos = seeking >= 0 ? seeking * st.dur : st.playing ? st.pos + (performance.now() - at) / 1000 : st.pos;
@@ -94,6 +105,7 @@ function loop() {
     // 30 fps is plenty for a progress bar and the visualizer. The next animation frame is asked for only
     // when it is due: asking every vsync kept the render pipeline at the screen's rate (raf is a flag here)
     if (now - last < 31) { raf = setTimeout(() => { raf = requestAnimationFrame(frame); }, 31 - (now - last)); return; }
+    const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     progress();
     const vizOn = st && st.viz && showViz;
@@ -104,9 +116,9 @@ function loop() {
         for (let i = 0; i < 48; i++) { const a = Math.floor(Math.pow(737, i / 48)), b = Math.max(a + 1, Math.floor(Math.pow(737, (i + 1) / 48))); for (let k = a; k < b; k++) f[k] = vizData.f[i]; }
         vizData.w.forEach((v, i) => { w[i] = v; });
       }
-      const o = { speed: st.speed, intensity: st.intensity, freq: f, wave: w, t: now, playing: st.playing };
+      const o = { ...(st.vo || {}), speed: st.speed, intensity: st.intensity, freq: f, wave: w, t: now, playing: st.playing, colors: vizColors(dt), dpr: Math.min(2, devicePixelRatio || 1) };
       if (round()) FrostViz.draw($('#vizart'), { ...o, mode: st.vizMode, art: st.art, label: st.label, sub: st.sub, rpm: st.rpm, light: st.light, shadow: st.shadow, bg: 'none', size: 1 });
-      else FrostViz.draw($('#viz'), { ...o, mode: st.vizMode === 'art' ? 'ambient' : st.vizMode });
+      else FrostViz.draw($('#viz'), { ...o, mode: st.vizMode, particles: (o.particles ?? 1) * 0.5 });
     }
     if (st && (st.playing || seeking >= 0)) raf = setTimeout(() => { raf = requestAnimationFrame(frame); }, 28);   // paused: render() draws the one still frame
   };

@@ -23,7 +23,11 @@ body.leaving { opacity: 0; transform: scale(.97); transition: opacity .14s, tran
 .bgart { position: absolute; inset: -30px; background-size: cover; background-position: center; filter: blur(34px) saturate(1.5); opacity: .3; transition: opacity .8s; pointer-events: none; }
 :root.light .bgart { opacity: .22; }
 .tint { position: absolute; inset: 0; pointer-events: none; transition: background 1s;
-  background: radial-gradient(90% 120% at 0% 0%, rgba(var(--dyn), .22), transparent 60%), radial-gradient(80% 90% at 100% 100%, rgba(196, 181, 253, .12), transparent 65%); }
+  background: radial-gradient(90% 120% at 0% 0%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 60%), radial-gradient(80% 90% at 100% 100%, color-mix(in srgb, var(--violet) 12%, transparent), transparent 65%); }
+@property --accent { syntax: '<color>'; inherits: true; initial-value: #8fe3ff; }
+@property --violet { syntax: '<color>'; inherits: true; initial-value: #b8a9ff; }
+@property --accent-3 { syntax: '<color>'; inherits: true; initial-value: #d4f6ff; }
+:root { transition: --accent 1.1s ease, --violet 1.1s ease, --accent-3 1.1s ease; }
 .drag { position: absolute; inset: 0; }
 canvas.viz { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 58%; opacity: .5; pointer-events: none; }
 canvas.vizart { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; }
@@ -170,6 +174,7 @@ button.on, button[aria-pressed="true"] { color: var(--accent); }
     </div>
   </div>
 </div>
+<script src="artwork.js"></script>
 <script src="viz.js"></script>
 <script src="mini.js"></script>
 </body>
