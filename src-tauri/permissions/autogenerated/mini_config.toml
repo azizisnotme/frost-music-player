@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mini-config"
+description = "Enables the mini_config command without any pre-configured scope."
+commands.allow = ["mini_config"]
+
+[[permission]]
+identifier = "deny-mini-config"
+description = "Denies the mini_config command without any pre-configured scope."
+commands.deny = ["mini_config"]

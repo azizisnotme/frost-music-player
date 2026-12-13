@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en" data-mode="standard">
+<head>
+<meta charset="utf-8">
+<title>Frost mini player</title>
+<style>
+:root {
+  --bg1: #0c1830; --bg2: #0a1124; --bg3: #15112f; --line: rgba(160, 200, 255, .13); --hover: rgba(160, 200, 255, .1);
+  --text: #eaf4ff; --muted: #93a7c4; --accent: #7dd3fc; --violet: #c4b5fd; --viz-a: #7dd3fc; --viz-b: #c4b5fd; --dyn: 125, 211, 252;
+}
+:root.light {
+  --bg1: #f4f8ff; --bg2: #e9f0fb; --bg3: #efeafd; --line: rgba(20, 50, 90, .13); --hover: rgba(20, 50, 90, .07);
+  --text: #0b1a2e; --muted: #4c6283; --accent: #0284c7; --violet: #7c3aed; --viz-a: #0284c7; --viz-b: #7c3aed;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg2); font: 13px/1.35 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--text); user-select: none; }
+body { animation: in .22s cubic-bezier(.2, .8, .2, 1); }
+body.leaving { opacity: 0; transform: scale(.97); transition: opacity .14s, transform .14s; }
+@keyframes in { from { opacity: 0; transform: scale(.97); } }
+@media (prefers-reduced-motion: reduce) { body { animation: none; } * { transition: none !important; } }
+
+.shell { position: absolute; inset: 0; overflow: hidden; background: linear-gradient(135deg, var(--bg1), var(--bg2) 55%, var(--bg3)); }
+.bgart { position: absolute; inset: -30px; background-size: cover; background-position: center; filter: blur(34px) saturate(1.5); opacity: .3; transition: opacity .8s; pointer-events: none; }
+:root.light .bgart { opacity: .22; }
+.tint { position: absolute; inset: 0; pointer-events: none; transition: background 1s;
+  background: radial-gradient(90% 120% at 0% 0%, rgba(var(--dyn), .22), transparent 60%), radial-gradient(80% 90% at 100% 100%, rgba(196, 181, 253, .12), transparent 65%); }
+.drag { position: absolute; inset: 0; }
+canvas.viz { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 58%; opacity: .5; pointer-events: none; }
+canvas.vizart { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; }
+
+.main { position: absolute; inset: 0; display: grid; pointer-events: none; }
+.main > * { pointer-events: auto; }
+.art { position: relative; aspect-ratio: 1; border-radius: 10px; overflow: hidden; background: linear-gradient(135deg, rgba(var(--dyn), .22), rgba(196, 181, 253, .14));
+  box-shadow: 0 8px 22px rgba(0, 0, 0, .38), 0 0 0 1px var(--line); }
+:root.light .art { box-shadow: 0 6px 16px rgba(20, 40, 80, .18), 0 0 0 1px var(--line); }
+.art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: opacity .45s, transform .45s; }
+.art img.leaving { opacity: 0; transform: scale(1.04); }
+.art .ph { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
+.art .ph svg { width: 40%; height: 40%; opacity: .5; }
+.art.disc { background: none; box-shadow: none; overflow: visible; }
+.art.disc img, .art.disc .ph { opacity: 0 !important; }
+
+.meta { min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 1px; pointer-events: none; }
+.t { font: 600 14.5px/1.25 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: -.005em; }
+.a { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.seek { display: flex; align-items: center; gap: 8px; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.seek span { min-width: 30px; }
+.seek span:last-child { text-align: right; }
+.bar { flex: 1; height: 4px; border-radius: 4px; background: var(--line); cursor: pointer; position: relative; touch-action: none; }
+.bar::before { content: ""; position: absolute; inset: -7px 0; }
+.bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; background: linear-gradient(90deg, var(--viz-a), var(--viz-b)); width: 0; }
+.bar b { position: absolute; top: 50%; width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .4); opacity: 0; transform: scale(.6); transition: opacity .15s, transform .15s; left: 0; }
+.bar:hover b, .bar.drag b { opacity: 1; transform: none; }
+.bar:hover, .bar.drag { height: 5px; }
+
+.ctl { display: flex; align-items: center; gap: 2px; }
+.sp { flex: 1; }
+button { all: unset; cursor: pointer; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: var(--text); opacity: .86; transition: background .15s, opacity .15s, transform .12s, color .15s; flex: none; }
+button:hover { background: var(--hover); opacity: 1; }
+button:active { transform: scale(.92); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button.on { color: var(--accent); opacity: 1; }
+button.play { width: 36px; height: 36px; border-radius: 50%; opacity: 1; color: #07101f; background: linear-gradient(135deg, #f2f9ff, #cfe6fb); box-shadow: 0 4px 14px rgba(125, 211, 252, .28); }
+button.play:hover { background: linear-gradient(135deg, #ffffff, #dff1ff); box-shadow: 0 6px 18px rgba(125, 211, 252, .4); }
+:root.light button.play { color: #fff; background: linear-gradient(135deg, #0ea5e9, #6366f1); box-shadow: 0 4px 14px rgba(14, 165, 233, .35); }
+button.play.loading::after { content: ""; position: absolute; width: 40px; height: 40px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--accent); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+button.sm { width: 24px; height: 24px; border-radius: 7px; opacity: .62; }
+button.sm:hover { opacity: 1; }
+button.close:hover { background: rgba(248, 113, 113, .22); color: #fecaca; }
+:root.light button.close:hover { color: #b91c1c; }
+svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+svg.fill { fill: currentColor; stroke: none; }
+button.sm svg { width: 14px; height: 14px; }
+.play svg { width: 15px; height: 15px; }
+.acts { display: flex; gap: 1px; }
+
+.vol { display: flex; align-items: center; }
+input[type=range] { -webkit-appearance: none; appearance: none; width: 58px; height: 18px; background: transparent; margin: 0 2px 0 0; cursor: pointer; }
+input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 4px; background: linear-gradient(90deg, var(--accent) var(--p, 50%), var(--line) var(--p, 50%)); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 11px; height: 11px; margin-top: -3.5px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .4); }
+input[type=range]:focus-visible { outline: 2px solid var(--accent); border-radius: 6px; }
+
+.empty .ctl button:not(.sm), .empty .seek { opacity: .35; pointer-events: none; }
+
+/* ---- standard: artwork left, title and actions on top, progress, controls */
+:root[data-mode=standard] .main { grid-template-columns: 108px 1fr; grid-template-rows: auto auto 1fr; column-gap: 14px; padding: 14px 12px 12px 14px; }
+:root[data-mode=standard] .art { grid-row: 1 / 4; align-self: center; width: 108px; }
+:root[data-mode=standard] .head { display: flex; align-items: flex-start; gap: 4px; min-width: 0; margin: -2px -2px 0 0; }
+:root[data-mode=standard] .meta { flex: 1; padding-top: 1px; }
+:root[data-mode=standard] .seek { margin-top: 7px; }
+:root[data-mode=standard] .ctl { align-self: end; margin-left: -6px; }
+
+/* ---- compact: one row, progress along the bottom edge */
+:root[data-mode=compact] .main { grid-template-columns: 48px 1fr auto auto; align-items: center; column-gap: 10px; padding: 0 8px 2px 12px; }
+:root[data-mode=compact] .art { width: 48px; border-radius: 8px; }
+:root[data-mode=compact] .head { display: contents; }
+:root[data-mode=compact] .head .acts { order: 4; flex-direction: column; gap: 0; }
+:root[data-mode=compact] .meta { order: 1; }
+:root[data-mode=compact] .ctl { order: 3; }
+:root[data-mode=compact] .t { font-size: 13.5px; }
+:root[data-mode=compact] .a { font-size: 12px; }
+:root[data-mode=compact] .seek { position: absolute; left: 0; right: 0; bottom: 0; }
+:root[data-mode=compact] .seek span { display: none; }
+:root[data-mode=compact] .bar { border-radius: 0; height: 3px; }
+:root[data-mode=compact] .bar i { border-radius: 0; }
+:root[data-mode=compact] .bar b { display: none; }
+:root[data-mode=compact] .opt { display: none; }
+:root[data-mode=compact] canvas.viz { height: 100%; opacity: .3; }
+:root[data-mode=compact] button.play { width: 32px; height: 32px; }
+:root[data-mode=compact] button.play.loading::after { width: 36px; height: 36px; }
+:root[data-mode=compact] .acts button.sm { width: 22px; height: 22px; }
+:root[data-mode=compact] .acts .pin, :root[data-mode=compact] .acts .vz { display: none; }
+
+/* ---- artwork: the cover first, everything else below it */
+:root[data-mode=artwork] .main { grid-template-rows: auto auto auto auto; padding: 12px 12px 10px; row-gap: 6px; align-content: start; }
+:root[data-mode=artwork] .art { width: 240px; border-radius: 12px; }
+:root[data-mode=artwork] .head { display: flex; align-items: center; min-width: 0; margin-top: 4px; }
+:root[data-mode=artwork] .meta { flex: 1; align-items: center; text-align: center; padding: 0 4px; }
+:root[data-mode=artwork] .t, :root[data-mode=artwork] .a { max-width: 100%; }
+:root[data-mode=artwork] .acts { position: absolute; top: 18px; right: 18px; z-index: 2; padding: 3px; border-radius: 10px; background: rgba(6, 12, 26, .55); backdrop-filter: blur(10px); opacity: 0; transition: opacity .2s; }
+:root.light[data-mode=artwork] .acts { background: rgba(255, 255, 255, .7); }
+:root[data-mode=artwork] body:hover .acts, :root[data-mode=artwork] .acts:focus-within { opacity: 1; }
+.art-only { display: none; }
+:root[data-mode=artwork] .art-only { display: grid; }
+:root[data-mode=artwork] .ctl { justify-content: center; flex-wrap: wrap; row-gap: 2px; }
+:root[data-mode=artwork] .ctl .sp { flex-basis: 100%; height: 0; }
+button.rep1::after { content: "1"; position: absolute; font: 700 8px/1 system-ui; transform: translate(6px, 5px); }
+:root[data-mode=artwork] .ctl .vol input { width: 50px; }
+</style>
+</head>
+<body>
+<div class="shell" id="shell">
+  <div class="bgart" id="bgart"></div><div class="tint"></div>
+  <canvas class="viz" id="viz" hidden></canvas>
+  <div class="drag" id="drag"></div>
+  <div class="main">
+    <div class="art" id="art" title="Double-click to open Frost"><div class="ph" id="ph"></div><canvas class="vizart" id="vizart" hidden></canvas></div>
+    <div class="head">
+      <div class="meta"><div class="t" id="t">Nothing playing</div><div class="a" id="a">Frost</div></div>
+      <div class="acts">
+        <button class="sm vz" id="b-viz" title="Visualizer" aria-label="Visualizer"></button>
+        <button class="sm pin" id="b-pin" title="Always on top" aria-label="Always on top"></button>
+        <button class="sm" id="b-show" title="Open Frost" aria-label="Open Frost"></button>
+        <button class="sm close" id="b-close" title="Close mini player (Esc)" aria-label="Close mini player"></button>
+      </div>
+    </div>
+    <div class="seek"><span id="cur">0:00</span><div class="bar" id="bar" role="slider" aria-label="Position" tabindex="0"><i></i><b></b></div><span id="dur">0:00</span></div>
+    <div class="ctl">
+      <button class="art-only" id="b-shuffle" title="Shuffle" aria-label="Shuffle"></button>
+      <button id="b-prev" title="Previous" aria-label="Previous"></button>
+      <button class="play" id="b-play" title="Play / pause (Space)" aria-label="Play or pause"></button>
+      <button id="b-next" title="Next" aria-label="Next"></button>
+      <button class="art-only" id="b-repeat" title="Repeat" aria-label="Repeat"></button>
+      <span class="sp opt"></span>
+      <button class="opt" id="b-fav" title="Like" aria-label="Like"></button>
+      <div class="vol opt"><button id="b-mute" title="Mute" aria-label="Mute"></button><input type="range" id="vol" min="0" max="100" aria-label="Volume" title="Volume (scroll anywhere)"></div>
+    </div>
+  </div>
+</div>
+<script src="viz.js"></script>
+<script src="mini.js"></script>
+</body>
+</html>

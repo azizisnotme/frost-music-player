@@ -1,0 +1,30 @@
+# Cargo build output (several GB): never commit
+/target/
+/src-tauri/gen/schemas/
+
+# Installers and update artifacts are built by CI and attached to GitHub Releases
+*.msi
+*.msi.sig
+*.exe
+latest.json
+
+# Secrets: the updater signing key lives in ~/.tauri and in GitHub Actions secrets, never here
+*.key
+*.key.pub
+*.password
+.env
+.env.*
+
+# yt-dlp is downloaded by the app at first run, never bundled from the repo
+/src-tauri/binaries/
+
+# Local tooling and OS clutter
+node_modules/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# local copies of built installers
+/release/

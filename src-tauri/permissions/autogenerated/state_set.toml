@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-state-set"
+description = "Enables the state_set command without any pre-configured scope."
+commands.allow = ["state_set"]
+
+[[permission]]
+identifier = "deny-state-set"
+description = "Denies the state_set command without any pre-configured scope."
+commands.deny = ["state_set"]

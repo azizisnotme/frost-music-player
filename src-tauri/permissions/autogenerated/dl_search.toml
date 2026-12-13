@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dl-search"
+description = "Enables the dl_search command without any pre-configured scope."
+commands.allow = ["dl_search"]
+
+[[permission]]
+identifier = "deny-dl-search"
+description = "Denies the dl_search command without any pre-configured scope."
+commands.deny = ["dl_search"]

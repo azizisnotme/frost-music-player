@@ -1,0 +1,23 @@
+[package]
+name = "frost-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Frost engine: per-user music search, lyrics, and cache. No shared server, so no shared rate limit."
+
+[lib]
+name = "frost_core"
+
+[dependencies]
+tokio = { version = "1.47.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+reqwest = { version = "0.12.23", default-features = false, features = ["json", "rustls-tls", "gzip", "blocking"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+rusqlite = { version = "0.37.0", features = ["bundled"] }
+anyhow = "1.0.100"
+tracing = "0.1.41"
+regex = "1.11.1"
+tiny_http = "0.12"
+lofty = "0.26"
+walkdir = "2"
+sha2 = "0.10"

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cache-orphans"
+description = "Enables the cache_orphans command without any pre-configured scope."
+commands.allow = ["cache_orphans"]
+
+[[permission]]
+identifier = "deny-cache-orphans"
+description = "Denies the cache_orphans command without any pre-configured scope."
+commands.deny = ["cache_orphans"]

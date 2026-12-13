@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dl-limit"
+description = "Enables the dl_limit command without any pre-configured scope."
+commands.allow = ["dl_limit"]
+
+[[permission]]
+identifier = "deny-dl-limit"
+description = "Denies the dl_limit command without any pre-configured scope."
+commands.deny = ["dl_limit"]

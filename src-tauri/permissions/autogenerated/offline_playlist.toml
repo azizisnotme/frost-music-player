@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-offline-playlist"
+description = "Enables the offline_playlist command without any pre-configured scope."
+commands.allow = ["offline_playlist"]
+
+[[permission]]
+identifier = "deny-offline-playlist"
+description = "Denies the offline_playlist command without any pre-configured scope."
+commands.deny = ["offline_playlist"]

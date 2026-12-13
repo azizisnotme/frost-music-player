@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Frost Music Player</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="boot" role="status" aria-live="polite"><div class="bx"><div class="notes" aria-hidden="true"><span>♪</span><span>♫</span><span>♪</span><span>♬</span></div>
+  <div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <img class="boot-logo" src="logo.png" alt=""><b>Frost</b><div class="bar"><i></i></div><div class="st">Starting</div><div class="err"></div></div></div>
+<div id="ambient-bg" aria-hidden="true"></div>
+<div id="glow" aria-hidden="true"></div>
+<div id="app">
+  <aside id="player" class="glass">
+    <div class="ambient" id="ambient"></div>
+    <div class="brand" id="brand">
+      <img class="logo" src="logo.png" alt="">Frost<small id="np-state"></small>
+      <span class="spacer"></span>
+      <button class="ib sm" id="b-mini" title="Floating mini player" data-icon="popout"></button>
+      <button class="ib sm" id="b-collapse" title="Hide the player panel" data-icon="panel"></button>
+    </div>
+    <div class="art-wrap"><div class="art" id="art"></div></div>
+    <div class="meta">
+      <div class="t" id="np-title"></div>
+      <div class="a" id="np-artist"></div>
+      <div class="al" id="np-album"></div>
+    </div>
+    <div class="seek">
+      <input type="range" class="range" id="seek" min="0" max="1000" value="0" step="1" disabled aria-label="Seek">
+      <div class="times"><span id="t-cur">0:00</span><span id="t-dur">0:00</span></div>
+    </div>
+    <div class="controls">
+      <button class="ib" id="b-shuffle" title="Shuffle" data-icon="shuffle"></button>
+      <button class="ib" id="b-prev" title="Previous (Ctrl+Left)" data-icon="prev"></button>
+      <button class="play" id="b-play" title="Play / pause (Space)" data-icon="play"></button>
+      <button class="ib" id="b-next" title="Next (Ctrl+Right)" data-icon="next"></button>
+      <button class="ib" id="b-repeat" title="Repeat" data-icon="repeat"></button>
+    </div>
+    <div class="sub-controls">
+      <button class="ib sm fav" id="b-fav" title="Like" data-icon="heart"></button>
+      <button class="ib sm speed-btn" id="b-speed" title="Playback speed">1×</button>
+      <button class="ib sm" id="b-queue" title="Queue" data-icon="queue"></button>
+      <button class="ib sm" id="b-out" title="Audio output" data-icon="speaker"></button>
+      <div class="vol">
+        <button class="ib sm" id="b-mute" title="Mute (M)" data-icon="volume"></button>
+        <input type="range" class="range" id="vol" min="0" max="100" value="80" aria-label="Volume">
+      </div>
+    </div>
+  </aside>
+
+  <section id="main" class="glass">
+    <header id="top">
+      <nav class="tabs" id="tabs">
+        <button class="tab" data-go="home" title="Home"><i data-icon="home"></i><span>Home</span></button>
+        <button class="tab" data-go="search" title="Explore: search and browse"><i data-icon="compass"></i><span>Explore</span></button>
+        <button class="tab" data-go="library" title="Library"><i data-icon="library"></i><span>Library</span></button>
+        <button class="tab" data-go="queue" title="Queue"><i data-icon="queue"></i><span>Queue</span></button>
+        <button class="tab" data-go="lyrics" title="Lyrics"><i data-icon="lyrics"></i><span>Lyrics</span></button>
+        <button class="tab rail-only" data-go="now" title="Now"><i data-icon="disc"></i><span>Now</span></button>
+      </nav>
+      <div class="drag" id="drag"></div>
+      <div class="search">
+        <i data-icon="search"></i>
+        <input id="q" placeholder="Search songs, artists, albums…" autocomplete="off" spellcheck="false" aria-label="Search" enterkeyhint="search">
+        <button class="q-go" id="q-go" title="Search (Enter)" aria-label="Search" data-icon="arrow"></button>
+        <div class="suggest" id="suggest"></div>
+      </div>
+      <button class="ib" data-go="import" title="Universal import" data-icon="import"></button>
+      <button class="ib" data-go="downloads" title="Downloads" data-icon="download"></button>
+      <button class="ib" data-go="settings" title="Settings" data-icon="settings"></button>
+      <div class="win">
+        <button class="ib" id="w-min" title="Minimize" data-icon="min"></button>
+        <button class="ib" id="w-max" title="Maximize" data-icon="max"></button>
+        <button class="ib close" id="w-close" title="Close" data-icon="x"></button>
+      </div>
+    </header>
+    <div id="view"></div>
+    <nav id="bottom">
+      <button data-go="now"><i data-icon="disc"></i>Now</button>
+      <button data-go="library"><i data-icon="music"></i>Music</button>
+      <button data-go="search"><i data-icon="compass"></i>Explore</button>
+    </nav>
+  </section>
+  <footer id="mini-bar" class="glass" aria-label="Player">
+    <div class="mb-info"><div class="mb-art"></div><div class="mb-text"><div class="mb-t"></div><div class="mb-a"></div></div>
+      <button class="ib sm fav" id="mb-fav" title="Like" data-icon="heart"></button></div>
+    <div class="mb-center">
+      <div class="mb-ctl">
+        <button class="ib sm" id="mb-shuffle" title="Shuffle" data-icon="shuffle"></button>
+        <button class="ib" id="mb-prev" title="Previous (Ctrl+Left)" data-icon="prev"></button>
+        <button class="play mb-play" id="mb-play" title="Play / pause (Space)" data-icon="play"></button>
+        <button class="ib" id="mb-next" title="Next (Ctrl+Right)" data-icon="next"></button>
+        <button class="ib sm" id="mb-repeat" title="Repeat" data-icon="repeat"></button>
+      </div>
+      <div class="mb-seek"><span id="mb-cur">0:00</span><div class="mb-prog" title="Seek" role="slider" aria-label="Seek" tabindex="0"><i></i></div><span id="mb-dur">0:00</span></div>
+    </div>
+    <div class="mb-side">
+      <button class="ib sm" id="mb-queue" title="Queue" data-icon="queue"></button>
+      <div class="mb-vol"><button class="ib sm" id="mb-mute" title="Mute (M)" data-icon="volume"></button><input type="range" class="range" id="mb-vol" min="0" max="100" value="80" aria-label="Volume"></div>
+      <button class="ib sm" id="mb-more" title="More: lyrics, sleep timer, mini player…" data-icon="more"></button>
+    </div>
+  </footer>
+</div>
+<div id="mini-x" class="glass" hidden>
+  <div class="mx-drag"><span class="faint">Now playing</span><span class="spacer"></span>
+    <button class="ib sm" id="mx-lyrics" title="Full-screen lyrics" data-icon="lyrics"></button>
+    <button class="ib sm" id="mx-queue" title="Queue" data-icon="queue"></button>
+    <button class="ib sm" id="mx-pop" title="Floating mini player" data-icon="popout"></button>
+    <button class="ib sm" id="mx-close" title="Close" data-icon="shrink"></button></div>
+  <div class="mx-art"></div>
+  <div class="mx-viz"></div>
+  <div class="mx-meta"><div style="min-width:0;flex:1"><div class="mx-t"></div><div class="mx-a"></div></div><button class="ib sm fav" id="mx-fav" title="Like" data-icon="heart"></button></div>
+  <div class="seek"><input type="range" class="range" id="mx-seek" min="0" max="1000" value="0" aria-label="Seek"><div class="times"><span id="mx-cur">0:00</span><span id="mx-dur">0:00</span></div></div>
+  <div class="controls">
+    <button class="ib" id="mx-shuffle" title="Shuffle" data-icon="shuffle"></button>
+    <button class="ib" id="mx-prev" title="Previous" data-icon="prev"></button>
+    <button class="play" id="mx-play" title="Play / pause" data-icon="play"></button>
+    <button class="ib" id="mx-next" title="Next" data-icon="next"></button>
+    <button class="ib" id="mx-repeat" title="Repeat" data-icon="repeat"></button>
+  </div>
+  <div class="mx-foot"><button class="ib sm speed-btn" id="mx-speed" title="Playback speed">1×</button><div id="mx-lyric"></div></div>
+</div>
+<div id="toasts"></div>
+<audio id="audio" preload="auto"></audio>
+<script src="fos-lyrics.js"></script>
+<script src="viz.js"></script>
+<script src="dsp.js"></script>
+<script src="app.js"></script>
+<script src="discover.js"></script>
+<script src="radio.js"></script>
+<script src="importer.js"></script>
+<script>init();</script>
+</body>
+</html>
