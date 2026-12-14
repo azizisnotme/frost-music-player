@@ -1,0 +1,244 @@
+// Frost account: welcome, sign in, create account, recovery code, account settings and signed-in devices.
+// Passwords go straight to the Rust side and on to the account server; nothing here keeps them.
+
+Object.assign(P, {
+  eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  phone: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
+  laptop: '<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>',
+});
+
+const ACCT_RESERVED = ['admin', 'administrator', 'root', 'frost', 'frostmusic', 'support', 'help', 'system', 'moderator', 'staff', 'official', 'security'];
+// the same rules as frost-account's check_username/check_password; the server has the final word
+function acctNameError(n) {
+  n = n.trim();
+  if (n.length < 3 || n.length > 32) return 'A username is 3 to 32 characters long.';
+  if (!/^[A-Za-z0-9_.-]+$/.test(n)) return 'A username can use letters, digits, _ . and - only.';
+  if (!/^[A-Za-z0-9].*[A-Za-z0-9]$|^[A-Za-z0-9]$/.test(n)) return 'A username starts and ends with a letter or a digit.';
+  if (ACCT_RESERVED.includes(n.toLowerCase())) return 'That username is reserved. Choose another.';
+  return '';
+}
+function acctPassError(p, name, confirm) {
+  const n = [...p].length;
+  if (n < 8) return 'Use at least 8 characters.';
+  if (n > 128) return 'Use at most 128 characters.';
+  if (name && p.toLowerCase() === name.trim().toLowerCase()) return 'Your password can\'t be your username.';
+  if (confirm !== undefined && p !== confirm) return 'The two passwords don\'t match.';
+  return '';
+}
+
+function acct() { if (!S.acct) S.acct = { stage: '', status: null, sessions: null, code: '', err: '', busy: false, checked: false }; return S.acct; }
+async function acctRefresh() {
+  const A = acct();
+  A.status = await invoke('account_status').catch(e => ({ server: '', username: null, offline: false, error: String(e) }));
+  if (A.status.username) {
+    if (!['code'].includes(A.stage)) A.stage = 'home';
+    A.sessions = await invoke('account_sessions').catch(() => null);
+  } else if (!['create', 'login', 'recover', 'code'].includes(A.stage)) A.stage = 'welcome';
+  acctBadge();
+}
+function acctBadge() {
+  const b = $('#b-account'), u = S.acct?.status?.username;
+  if (b) { b.classList.toggle('signed', !!u); b.title = u ? `Account: ${u}` : 'Account'; }
+}
+function acctRedraw() { if (S.route.v === 'account') rerender(); }
+
+const ago = t => { const s = Date.now() / 1000 - t; return s < 90 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`; };
+const day = t => new Date(t * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+
+VIEWS.account = () => {
+  const A = acct();
+  if (!A.status) { acctRefresh().then(acctRedraw); return page(`<div class="acct"><div class="acct-hero glass"><div class="acct-mark"><img src="logo.png" alt=""></div><h1>Frost account</h1><p class="lead">Checking…</p></div></div>`); }
+  const st = A.status;
+  const err = A.err ? `<div class="note err" role="alert">${esc(A.err)}</div>` : '';
+  const pw = (name, label, auto) => `<label class="acct-f"><span>${label}</span><div class="acct-pw"><input class="field" type="password" name="${name}" autocomplete="${auto}" maxlength="256" spellcheck="false"><button type="button" class="ib sm" data-peek title="Show" aria-label="Show password" data-icon="eye"></button></div></label>`;
+  const user = auto => `<label class="acct-f"><span>Username</span><input class="field" name="username" autocomplete="${auto}" maxlength="64" spellcheck="false" autocapitalize="off"></label>`;
+  const serverRow = `<div class="acct-server"><span class="muted">Account server</span> <b>${st.server ? esc(st.server.replace(/^https?:\/\//, '')) : 'not set'}</b> <button class="btn sm" data-server>${st.server ? 'Change' : 'Set'}</button></div>`;
+  const shell = (body, wide = false) => page(`<div class="acct ${wide ? 'wide' : ''}">${body}</div>`);
+  let p;
+  switch (A.stage) {
+    case 'welcome':
+      p = shell(`<div class="acct-hero glass"><div class="acct-mark"><img src="logo.png" alt=""></div>
+        <h1>Your Frost, on every device</h1>
+        <p class="lead">A Frost account needs only a username and a password: no email, no phone number, no other account.</p>
+        <ul class="acct-points">
+          <li>${icon('music')}<span>Your music files stay on your devices. Nothing is uploaded.</span></li>
+          <li>${icon('cloud')}<span>Syncing playlists, likes and settings is optional, and comes in a later update.</span></li>
+          <li>${icon('user')}<span>Nobody else can see your username, library or playlists.</span></li>
+        </ul>
+        ${st.error ? `<div class="note err">${esc(st.error)}</div>` : ''}
+        ${st.server ? `<div class="acct-acts"><button class="btn primary lg" data-stage="create">Create account</button><button class="btn lg" data-stage="login">Sign in</button></div>` : `<div class="note">Set the address of a Frost account server to create an account or sign in.</div>`}
+        ${serverRow}
+        <p class="acct-fine">Frost works fully without an account.</p></div>`);
+      break;
+    case 'create':
+      p = shell(`<form class="acct-card glass" data-form="create" novalidate><button type="button" class="ib sm acct-back" data-stage="welcome" title="Back" data-icon="back"></button>
+        <h2>Create your account</h2><p class="muted">Choose a username nobody else has. Letters, digits, _ . and -, 3 to 32 characters; capitals don't make it different.</p>
+        ${user('username')}<small class="acct-hint" data-hint="username"></small>
+        ${pw('password', 'Password', 'new-password')}${pw('confirm', 'Confirm password', 'new-password')}<small class="acct-hint" data-hint="password">At least 8 characters. A few unrelated words make a strong, memorable password.</small>
+        ${err}<button class="btn primary lg" type="submit" ${A.busy ? 'disabled' : ''}>${A.busy ? 'Creating…' : 'Create account'}</button>
+        <p class="acct-fine">Next you'll get a recovery code: the only way back in if you forget your password.</p></form>`);
+      break;
+    case 'login':
+      p = shell(`<form class="acct-card glass" data-form="login" novalidate><button type="button" class="ib sm acct-back" data-stage="welcome" title="Back" data-icon="back"></button>
+        <h2>Sign in</h2>${user('username')}${pw('password', 'Password', 'current-password')}
+        ${err}<button class="btn primary lg" type="submit" ${A.busy ? 'disabled' : ''}>${A.busy ? 'Signing in…' : 'Sign in'}</button>
+        <button type="button" class="linkish" data-stage="recover">Forgot your password?</button></form>`);
+      break;
+    case 'recover':
+      p = shell(`<form class="acct-card glass" data-form="recover" novalidate><button type="button" class="ib sm acct-back" data-stage="login" title="Back" data-icon="back"></button>
+        <h2>Use your recovery code</h2><p class="muted">Enter your username, the recovery code you saved when you created the account, and a new password. Every device will be signed out, and you'll get a new recovery code.</p>
+        ${user('username')}<label class="acct-f"><span>Recovery code</span><input class="field codefont" name="code" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" maxlength="40"></label>
+        ${pw('password', 'New password', 'new-password')}${pw('confirm', 'Confirm new password', 'new-password')}
+        ${err}<button class="btn primary lg" type="submit" ${A.busy ? 'disabled' : ''}>${A.busy ? 'Checking…' : 'Set new password'}</button>
+        <p class="acct-fine">Without your password and your recovery code, nobody, including Frost, can get you back into the account.</p></form>`);
+      break;
+    case 'code':
+      p = shell(`<div class="acct-card glass acct-code-card"><h2>${icon('lock')}Save your recovery code</h2>
+        <p>If you forget your password, this code is the only way back into <b>${esc(st.username || '')}</b>. Frost doesn't use email or a phone number, so nobody can reset it for you.</p>
+        <div class="acct-code codefont" aria-label="Recovery code">${esc(A.code)}</div>
+        <div class="acct-acts"><button class="btn" data-copy>${icon('copy')}Copy</button></div>
+        <p class="muted">Keep it somewhere safe and private: a password manager, or written on paper. Anyone with your username and this code can take over the account. It's shown only now; you can make a new one later in your account settings.</p>
+        <label class="acct-check"><input type="checkbox" data-saved ${A.checked ? 'checked' : ''}><span>I've saved my recovery code somewhere safe</span></label>
+        <button class="btn primary lg" data-codedone ${A.checked ? '' : 'disabled'}>Continue</button></div>`);
+      break;
+    default: {
+      const sess = A.sessions;
+      const rows = !sess ? `<div class="note">${st.offline ? 'The account server can\'t be reached right now.' : 'Loading…'}</div>` : sess.map(x => `<div class="acct-dev ${x.current ? 'cur' : ''}"><i>${icon(/iphone|android/i.test(x.device) ? 'phone' : 'laptop')}</i><div><b>${esc(x.device)}</b>${x.current ? '<span class="tag">This device</span>' : ''}<small>Signed in ${day(x.created)} · active ${ago(x.last_seen)}</small></div>${x.current ? '' : `<button class="btn sm" data-revoke="${x.id}">Sign out</button>`}</div>`).join('');
+      p = shell(`<div class="acct-head glass"><div class="acct-avatar">${esc((st.username || '?')[0].toUpperCase())}</div><div><h1>${esc(st.username || '')}</h1><p class="muted">${st.offline ? 'Signed in · offline' : 'Signed in'} · ${esc(st.server.replace(/^https?:\/\//, ''))}</p></div><button class="btn" data-logout>Sign out</button></div>
+        ${err}
+        <div class="glass set-group"><h3>Sync</h3>
+          <div class="set"><div class="lbl"><b>${icon('cloud')}Not syncing yet</b><small>Syncing playlists, likes, history and settings between your devices comes in a later update. It will be optional and will never upload your music files.</small></div></div></div>
+        <div class="glass set-group"><h3>Signed-in devices</h3><div class="acct-devs">${rows}</div>
+          ${sess && sess.length > 1 ? '<div class="acct-acts"><button class="btn" data-revokeall>Sign out of all other devices</button></div>' : ''}</div>
+        <div class="glass set-group"><h3>Security</h3>
+          <div class="set"><div class="lbl"><b>Password</b><small>Changing it signs out your other devices.</small></div><button class="btn sm" data-chpw>Change password</button></div>
+          <div class="set"><div class="lbl"><b>Recovery code</b><small>Make a new one if you lost it or think someone saw it. The old code stops working.</small></div><button class="btn sm" data-newcode>New recovery code</button></div></div>
+        <div class="glass set-group acct-danger"><h3>Delete account</h3>
+          <div class="set"><div class="lbl"><b>Delete your Frost account</b><small>Removes the account and signs out every device. Your music, playlists and settings on this computer are not touched. The username becomes free for anyone to take.</small></div><button class="btn sm danger" data-delete>Delete account</button></div></div>`, true);
+    }
+  }
+  wireAccount(p);
+  return p;
+};
+
+function formVals(f) { return Object.fromEntries([...new FormData(f)].map(([k, v]) => [k, String(v)])); }
+
+async function acctRun(fn) {
+  const A = acct();
+  A.busy = true; A.err = ''; acctRedraw();
+  try { await fn(); } catch (e) { A.err = String(e); }
+  A.busy = false; acctRedraw();
+}
+
+function askPassword(title, text, ok, danger = false, extra = '') {
+  return modal(`<h3>${esc(title)}</h3><p>${text}</p>${extra}<input class="field" type="password" autocomplete="current-password" placeholder="Your password" style="width:100%"><div class="note err" hidden></div><div class="btns"><button class="btn" data-x>Cancel</button><button class="btn ${danger ? 'danger' : 'primary'}" data-ok>${esc(ok)}</button></div>`, (m, done) => {
+    const inp = $('input[type=password]', m);
+    inp.focus();
+    const submit = () => {
+      const typed = $('input[data-typename]', m);
+      if (typed && typed.value.trim().toLowerCase() !== acct().status.username.toLowerCase()) { const e = $('.note.err', m); e.hidden = false; e.textContent = 'Type your username to confirm.'; return; }
+      inp.value && done(inp.value);
+    };
+    inp.onkeydown = e => { if (e.key === 'Enter') submit(); };
+    $('[data-ok]', m).onclick = submit;
+    $('[data-x]', m).onclick = () => done(null);
+  });
+}
+
+function wireAccount(p) {
+  const A = acct();
+  hydrate(p);
+  $$('[data-stage]', p).forEach(b => b.onclick = () => { A.stage = b.dataset.stage; A.err = ''; rerender(); });
+  $$('[data-peek]', p).forEach(b => b.onclick = () => { const i = b.previousElementSibling; i.type = i.type === 'password' ? 'text' : 'password'; b.title = i.type === 'password' ? 'Show' : 'Hide'; });
+  const sv = $('[data-server]', p);
+  if (sv) sv.onclick = async () => {
+    const url = await askText('Account server', 'The address of the Frost account server, starting with https://', A.status.server || 'https://', 'Save');
+    if (url == null) return;
+    try { await invoke('account_set_server', { url }); A.err = ''; } catch (e) { toast(String(e), true); }
+    await acctRefresh(); acctRedraw();
+  };
+
+  const f = $('form[data-form]', p);
+  if (f) {
+    const hint = $('[data-hint="username"]', f), un = $('input[name=username]', f);
+    if (hint) un.oninput = () => { hint.textContent = un.value ? acctNameError(un.value) : ''; };
+    setTimeout(() => un?.focus(), 30);
+    f.onsubmit = e => {
+      e.preventDefault();
+      const v = formVals(f), kind = f.dataset.form;
+      if (kind === 'create') {
+        const bad = acctNameError(v.username) || acctPassError(v.password, v.username, v.confirm);
+        if (bad) { A.err = bad; return acctRedraw(); }
+        acctRun(async () => {
+          const r = await invoke('account_register', { username: v.username, password: v.password });
+          A.code = r.recovery_code || ''; A.checked = false; A.stage = 'code';
+          await acctRefresh();
+        });
+      } else if (kind === 'login') {
+        if (!v.username.trim() || !v.password) { A.err = 'Enter your username and password.'; return acctRedraw(); }
+        acctRun(async () => { await invoke('account_login', { username: v.username, password: v.password }); A.stage = 'home'; await acctRefresh(); toast('Signed in'); });
+      } else if (kind === 'recover') {
+        const bad = (!v.username.trim() || !v.code.trim() ? 'Enter your username and recovery code.' : '') || acctPassError(v.password, v.username, v.confirm);
+        if (bad) { A.err = bad; return acctRedraw(); }
+        acctRun(async () => {
+          const r = await invoke('account_recover', { username: v.username, code: v.code, password: v.password });
+          A.code = r.recovery_code || ''; A.checked = false; A.stage = 'code';
+          await acctRefresh();
+        });
+      }
+    };
+  }
+
+  const cp = $('[data-copy]', p);
+  if (cp) cp.onclick = () => navigator.clipboard.writeText(A.code).then(() => toast('Recovery code copied'), () => toast('Couldn\'t copy. Select the code and copy it yourself.', true));
+  const sd = $('[data-saved]', p);
+  if (sd) sd.onchange = () => { A.checked = sd.checked; $('[data-codedone]', p).disabled = !sd.checked; };
+  const cd = $('[data-codedone]', p);
+  if (cd) cd.onclick = async () => { A.code = ''; A.checked = false; A.stage = 'home'; await acctRefresh(); acctRedraw(); };
+
+  const lo = $('[data-logout]', p);
+  if (lo) lo.onclick = async () => {
+    const reached = await invoke('account_logout').catch(() => false);
+    A.stage = 'welcome'; A.sessions = null; await acctRefresh(); acctRedraw();
+    toast(reached ? 'Signed out' : 'Signed out on this device. The server couldn\'t be reached, so the sign-in ends there when it expires.');
+  };
+  $$('[data-revoke]', p).forEach(b => b.onclick = () => acctRun(async () => { await invoke('account_revoke', { id: Number(b.dataset.revoke) }); await acctRefresh(); }));
+  const ra = $('[data-revokeall]', p);
+  if (ra) ra.onclick = async () => {
+    if (!await confirmBox('Sign out of all other devices?', 'Every device except this one will need to sign in again.', 'Sign them out')) return;
+    acctRun(async () => { await invoke('account_revoke_others'); await acctRefresh(); toast('Other devices signed out'); });
+  };
+  const ch = $('[data-chpw]', p);
+  if (ch) ch.onclick = () => modal(`<h3>Change password</h3><p>Your other devices will be signed out.</p>
+      <input class="field" type="password" name="cur" autocomplete="current-password" placeholder="Current password" style="width:100%;margin-bottom:8px">
+      <input class="field" type="password" name="new" autocomplete="new-password" placeholder="New password" style="width:100%;margin-bottom:8px">
+      <input class="field" type="password" name="conf" autocomplete="new-password" placeholder="Confirm new password" style="width:100%">
+      <div class="note err" hidden></div><div class="btns"><button class="btn" data-x>Cancel</button><button class="btn primary" data-ok>Change password</button></div>`, (m, done) => {
+      const box = $('.note.err', m), val = n => $(`input[name=${n}]`, m).value;
+      $('input', m).focus();
+      $('[data-x]', m).onclick = () => done(null);
+      $('[data-ok]', m).onclick = async () => {
+        const bad = !val('cur') ? 'Enter your current password.' : acctPassError(val('new'), A.status.username, val('conf'));
+        if (bad) { box.hidden = false; box.textContent = bad; return; }
+        try { await invoke('account_change_password', { current: val('cur'), password: val('new') }); done(true); toast('Password changed'); acctRefresh().then(acctRedraw); }
+        catch (e) { box.hidden = false; box.textContent = String(e); }
+      };
+    });
+  const nc = $('[data-newcode]', p);
+  if (nc) nc.onclick = async () => {
+    const pass = await askPassword('New recovery code', 'Enter your password. Your current recovery code will stop working.', 'Make a new code');
+    if (!pass) return;
+    acctRun(async () => { A.code = await invoke('account_new_recovery', { password: pass }); A.checked = false; A.stage = 'code'; });
+  };
+  const dl = $('[data-delete]', p);
+  if (dl) dl.onclick = async () => {
+    const pass = await askPassword('Delete your Frost account?', `This permanently deletes the account <b>${esc(A.status.username)}</b> on the account server and signs out every device. It can't be undone, and the username becomes free for anyone. Your music, playlists and settings on this computer stay as they are.`, 'Delete account', true,
+      `<input class="field" data-typename placeholder="Type your username to confirm" autocomplete="off" spellcheck="false" style="width:100%;margin-bottom:8px">`);
+    if (!pass) return;
+    acctRun(async () => { await invoke('account_delete', { password: pass }); A.stage = 'welcome'; A.sessions = null; await acctRefresh(); toast('Account deleted'); });
+  };
+}
+
+// show whether this device is signed in on the Account button once the app is up
+setTimeout(() => acctRefresh().catch(() => {}), 2500);

@@ -1,5 +1,5 @@
 [workspace]
-members = ["frost-core", "src-tauri"]
+members = ["frost-core", "frost-account", "src-tauri"]
 resolver = "2"
 
 [workspace.package]

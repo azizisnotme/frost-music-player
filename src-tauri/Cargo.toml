@@ -19,6 +19,9 @@ tauri-plugin-localhost = "2"
 tauri-plugin-updater = "2"
 portpicker = "0.1"
 frost-core = { path = "../frost-core" }
+frost-account = { path = "../frost-account", features = ["client"] }
+# session tokens in Windows Credential Manager / macOS Keychain
+keyring = { version = "3", features = ["windows-native", "apple-native"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread"] }

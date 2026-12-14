@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, Window};
 use tauri_plugin_dialog::DialogExt;
 
+mod account;
 mod mini;
 use mini::{Mini, Port};
 
@@ -1689,6 +1690,18 @@ fn main() {
             spotify_connect,
             spotify_status,
             spotify_disconnect,
+            account::account_status,
+            account::account_set_server,
+            account::account_register,
+            account::account_login,
+            account::account_recover,
+            account::account_logout,
+            account::account_sessions,
+            account::account_revoke,
+            account::account_revoke_others,
+            account::account_change_password,
+            account::account_new_recovery,
+            account::account_delete,
             catalog_get,
             catalog_resolve,
             lyrics_local,
