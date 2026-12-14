@@ -1,0 +1,64 @@
+# Builds an Android test APK (arm64) on a GitHub Ubuntu runner, which has the Android SDK and NDK.
+# The APK is signed with a throwaway key made in each run: it installs on any phone that allows
+# "Install unknown apps", but a newer test build replaces an older one only after uninstalling it.
+# No account or secret is used. See docs/ANDROID-TEST-BUILD.md.
+name: Android test build (APK)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [android-build]
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install the Tauri CLI
+        run: npm install -g @tauri-apps/cli@2.13.0
+
+      - name: Point the build at the NDK
+        run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+
+      - name: Generate the Android project
+        run: tauri android init --ci
+
+      - name: Build the APK
+        run: tauri android build --apk --target aarch64 --ci
+
+      - name: Sign with a throwaway key
+        run: |
+          set -e
+          IN=$(find src-tauri/gen/android/app/build/outputs/apk -name '*-unsigned.apk' | head -1)
+          [ -n "$IN" ] || { find src-tauri/gen/android/app/build/outputs -type f; echo "no unsigned APK"; exit 1; }
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          keytool -genkeypair -keystore throwaway.jks -storepass android -keypass android -alias frost \
+            -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Frost test build"
+          "$BT/zipalign" -f -p 4 "$IN" aligned.apk
+          "$BT/apksigner" sign --ks throwaway.jks --ks-pass pass:android --key-pass pass:android \
+            --out frost-android-test-arm64.apk aligned.apk
+          "$BT/apksigner" verify --print-certs frost-android-test-arm64.apk
+          ls -l frost-android-test-arm64.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frost-android-test
+          path: frost-android-test-arm64.apk
+          if-no-files-found: error
+          retention-days: 14
