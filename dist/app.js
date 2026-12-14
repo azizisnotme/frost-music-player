@@ -1,7 +1,13 @@
 'use strict';
 /* Frost Music Player — UI. Talks to the Rust backend through window.__TAURI__ (withGlobalTauri). */
 const T = window.__TAURI__;
-const invoke = T.core.invoke;
+// changes that follow the account: after one, account sync runs a few seconds later (dist/account.js)
+const SYNCED_CMDS = new Set(['playlist_create', 'playlist_set', 'playlist_rename', 'playlist_delete', 'track_fav', 'library_remove']);
+const invoke = (cmd, args) => {
+  const p = T.core.invoke(cmd, args);
+  if (SYNCED_CMDS.has(cmd) || (cmd === 'state_set' && args && args.key === 'settings')) p.then(() => window.syncSoon && window.syncSoon(), () => {});
+  return p;
+};
 const fileSrc = p => T.core.convertFileSrc(p);
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];

@@ -23,6 +23,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -48,6 +49,7 @@ pub struct Limits {
     pub login_fail_per_user_15m: u32,
     pub recover_per_ip_hour: u32,
     pub recover_fail_per_user_hour: u32,
+    pub sync_per_user_15m: u32,
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -57,6 +59,7 @@ impl Default for Limits {
             login_fail_per_user_15m: 8,
             recover_per_ip_hour: 10,
             recover_fail_per_user_hour: 5,
+            sync_per_user_15m: 900,
         }
     }
 }
@@ -296,6 +299,25 @@ fn migrate(db: &Connection) -> rusqlite::Result<()> {
              );
              CREATE INDEX sessions_user ON sessions(user_id);
              PRAGMA user_version = 1;
+             COMMIT;",
+        )?;
+    }
+    if v < 2 {
+        // sync: one row per synced thing; users.rev counts every write so devices can ask for
+        // "everything after revision N"
+        db.execute_batch(
+            "BEGIN;
+             ALTER TABLE users ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;
+             CREATE TABLE records (
+               user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+               kind TEXT NOT NULL,
+               key TEXT NOT NULL,
+               rev INTEGER NOT NULL,
+               data TEXT,
+               PRIMARY KEY (user_id, kind, key)
+             );
+             CREATE INDEX records_rev ON records(user_id, rev);
+             PRAGMA user_version = 2;
              COMMIT;",
         )?;
     }
@@ -736,6 +758,144 @@ async fn delete_account(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// ------------------------------------------------------------------ sync
+
+#[derive(Deserialize)]
+struct Since {
+    #[serde(default)]
+    since: i64,
+}
+
+/// Every record changed after revision `since`, oldest first, a page at a time.
+async fn pull(
+    State(app): State<Arc<App>>,
+    a: Auth,
+    axum::extract::Query(q): axum::extract::Query<Since>,
+) -> Result<Json<crate::sync::Pull>, Fail> {
+    use crate::sync::{Pull, Record, PULL_PAGE};
+    app.hit(
+        format!("sync:{}", a.user),
+        app.cfg.limits.sync_per_user_15m,
+        900,
+    )?;
+    let db = app.db();
+    let top: i64 = db
+        .query_row("SELECT rev FROM users WHERE id = ?1", [a.user], |r| {
+            r.get(0)
+        })
+        .map_err(Fail::db)?;
+    let reset = q.since > top || q.since < 0;
+    let since = if reset { 0 } else { q.since };
+    let mut st = db
+        .prepare("SELECT kind, key, rev, data FROM records WHERE user_id = ?1 AND rev > ?2 ORDER BY rev LIMIT ?3")
+        .map_err(Fail::db)?;
+    let mut records = st
+        .query_map(params![a.user, since, PULL_PAGE as i64 + 1], |r| {
+            let data: Option<String> = r.get(3)?;
+            Ok(Record {
+                kind: r.get(0)?,
+                key: r.get(1)?,
+                rev: r.get(2)?,
+                data: data.and_then(|d| serde_json::from_str(&d).ok()),
+            })
+        })
+        .map_err(Fail::db)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(Fail::db)?;
+    let more = records.len() > PULL_PAGE;
+    records.truncate(PULL_PAGE);
+    let rev = if more {
+        records.last().map_or(since, |r| r.rev)
+    } else {
+        top
+    };
+    Ok(Json(Pull {
+        records,
+        rev,
+        more,
+        reset,
+    }))
+}
+
+/// Stores changes made on a known revision; a change whose record moved on since is refused with
+/// the current record. All of a push is one transaction.
+async fn push(
+    State(app): State<Arc<App>>,
+    a: Auth,
+    Json(p): Json<crate::sync::Push>,
+) -> Result<Json<crate::sync::PushResult>, Fail> {
+    use crate::sync::{check_change, Outcome, PushResult, Record, ACCOUNT_MAX_BYTES, PUSH_MAX};
+    app.hit(
+        format!("sync:{}", a.user),
+        app.cfg.limits.sync_per_user_15m,
+        900,
+    )?;
+    if p.changes.len() > PUSH_MAX {
+        return Err(Fail::Invalid(format!(
+            "At most {PUSH_MAX} changes at a time."
+        )));
+    }
+    for c in &p.changes {
+        check_change(c).map_err(Fail::Invalid)?;
+    }
+    let mut db = app.db();
+    let tx = db.transaction().map_err(Fail::db)?;
+    let mut results = Vec::with_capacity(p.changes.len());
+    for c in p.changes {
+        let cur: Option<(i64, Option<String>)> = tx
+            .query_row(
+                "SELECT rev, data FROM records WHERE user_id = ?1 AND kind = ?2 AND key = ?3",
+                params![a.user, c.kind, c.key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(Fail::db)?;
+        let cur_rev = cur.as_ref().map_or(0, |x| x.0);
+        if cur_rev != c.base_rev {
+            results.push(Outcome::Conflict {
+                current: Record {
+                    kind: c.kind,
+                    key: c.key,
+                    rev: cur_rev,
+                    data: cur
+                        .and_then(|x| x.1)
+                        .and_then(|d| serde_json::from_str(&d).ok()),
+                },
+            });
+            continue;
+        }
+        let rev: i64 = tx
+            .query_row(
+                "UPDATE users SET rev = rev + 1 WHERE id = ?1 RETURNING rev",
+                [a.user],
+                |r| r.get(0),
+            )
+            .map_err(Fail::db)?;
+        let data = c.data.as_ref().map(|d| d.to_string());
+        tx.execute(
+            "INSERT INTO records (user_id, kind, key, rev, data) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(user_id, kind, key) DO UPDATE SET rev = ?4, data = ?5",
+            params![a.user, c.kind, c.key, rev, data],
+        )
+        .map_err(Fail::db)?;
+        results.push(Outcome::Ok { rev });
+    }
+    let used: i64 = tx
+        .query_row(
+            "SELECT COALESCE(SUM(LENGTH(data)), 0) FROM records WHERE user_id = ?1",
+            [a.user],
+            |r| r.get(0),
+        )
+        .map_err(Fail::db)?;
+    if used > ACCOUNT_MAX_BYTES {
+        return Err(Fail::Invalid(
+            "Your synced data has reached its size limit.".into(),
+        ));
+    }
+    tx.commit().map_err(Fail::db)?;
+    Ok(Json(PushResult { results }))
+}
+
 async fn health() -> &'static str {
     "ok"
 }
@@ -770,6 +930,12 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/recovery-code", post(new_recovery))
         .route("/v1/recover", post(recover))
         .route("/v1/account", delete(delete_account))
+        .route(
+            "/v1/sync",
+            get(pull)
+                .post(push)
+                .layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
+        )
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(axum::middleware::from_fn(log_line))
         .with_state(app)

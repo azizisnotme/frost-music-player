@@ -24,8 +24,12 @@ frost-account = { path = "../frost-account", features = ["client"] }
 keyring = { version = "3", features = ["windows-native", "apple-native"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+getrandom = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 # mini player window styles (WS_EX_TOOLWINDOW, no-activate show, rounded corners); already in the tree via tao
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm"] }
+
+[dev-dependencies]
+frost-account = { path = "../frost-account", features = ["client", "server"] }

@@ -63,6 +63,7 @@ fn roomy() -> Limits {
         login_fail_per_user_15m: 1000,
         recover_per_ip_hour: 1000,
         recover_fail_per_user_hour: 1000,
+        sync_per_user_15m: 1000,
     }
 }
 fn code(e: Result<impl Sized, Error>) -> String {
@@ -329,6 +330,7 @@ async fn brute_force_is_rate_limited() {
         login_fail_per_user_15m: 5,
         recover_per_ip_hour: 1000,
         recover_fail_per_user_hour: 3,
+        sync_per_user_15m: 1000,
     })
     .await;
     let c = &s.client;
@@ -442,4 +444,299 @@ async fn malformed_requests_are_rejected() {
         .await
         .unwrap();
     assert_eq!(r.status().as_u16(), 400);
+}
+
+// ------------------------------------------------------------------ sync
+
+use frost_account::sync::{Change, Outcome};
+use serde_json::json;
+
+fn ch(kind: &str, key: &str, base_rev: i64, data: Option<serde_json::Value>) -> Change {
+    Change {
+        kind: kind.into(),
+        key: key.into(),
+        base_rev,
+        data,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sync_stores_merges_conflicts_and_pages() {
+    let s = start(roomy()).await;
+    let c = &s.client;
+    let a = c.register("syncer", PW, "A").await.unwrap().token;
+    let b = c.login("syncer", PW, "B").await.unwrap().token;
+
+    // empty to start
+    let p = c.pull(&a, 0).await.unwrap();
+    assert_eq!(
+        (p.records.len(), p.rev, p.more, p.reset),
+        (0, 0, false, false)
+    );
+
+    // A creates a playlist
+    let r = c
+        .push(
+            &a,
+            vec![ch(
+                "playlist",
+                "p1",
+                0,
+                Some(json!({"name": "Chill", "items": []})),
+            )],
+        )
+        .await
+        .unwrap();
+    let Outcome::Ok { rev: r1 } = r[0] else {
+        panic!("{r:?}")
+    };
+    // B sees it
+    let p = c.pull(&b, 0).await.unwrap();
+    assert_eq!(p.records.len(), 1);
+    assert_eq!(p.records[0].data.as_ref().unwrap()["name"], "Chill");
+    assert_eq!(p.rev, r1);
+
+    // A edits on r1; B, still on r1 too, edits: B's write is refused with A's version
+    let r = c
+        .push(
+            &a,
+            vec![ch(
+                "playlist",
+                "p1",
+                r1,
+                Some(json!({"name": "Chill A", "items": []})),
+            )],
+        )
+        .await
+        .unwrap();
+    let Outcome::Ok { rev: r2 } = r[0] else {
+        panic!()
+    };
+    let r = c
+        .push(
+            &b,
+            vec![ch(
+                "playlist",
+                "p1",
+                r1,
+                Some(json!({"name": "Chill B", "items": []})),
+            )],
+        )
+        .await
+        .unwrap();
+    match &r[0] {
+        Outcome::Conflict { current } => {
+            assert_eq!(current.rev, r2);
+            assert_eq!(current.data.as_ref().unwrap()["name"], "Chill A");
+        }
+        o => panic!("{o:?}"),
+    }
+    // creating something that already exists is a conflict too
+    let r = c
+        .push(
+            &b,
+            vec![ch(
+                "playlist",
+                "p1",
+                0,
+                Some(json!({"name": "x", "items": []})),
+            )],
+        )
+        .await
+        .unwrap();
+    assert!(matches!(r[0], Outcome::Conflict { .. }));
+    // B merges and sends on r2: accepted
+    let r = c
+        .push(
+            &b,
+            vec![ch(
+                "playlist",
+                "p1",
+                r2,
+                Some(json!({"name": "Chill AB", "items": []})),
+            )],
+        )
+        .await
+        .unwrap();
+    let Outcome::Ok { rev: r3 } = r[0] else {
+        panic!()
+    };
+    assert!(r3 > r2);
+
+    // deleting leaves a record other devices learn from
+    let r = c
+        .push(&a, vec![ch("playlist", "p1", r3, None)])
+        .await
+        .unwrap();
+    let Outcome::Ok { rev: r4 } = r[0] else {
+        panic!()
+    };
+    let p = c.pull(&b, r3).await.unwrap();
+    assert_eq!(p.records.len(), 1);
+    assert_eq!((p.records[0].rev, p.records[0].data.clone()), (r4, None));
+
+    // one push, many records; pulling pages through them
+    let many: Vec<Change> = (0..700)
+        .map(|i| {
+            ch(
+                "like",
+                &format!("yt:v{i}"),
+                0,
+                Some(json!({"liked": true, "song": {"k": format!("yt:v{i}"), "t": "t", "a": "a"}})),
+            )
+        })
+        .collect();
+    let (first, rest) = many.split_at(500);
+    assert!(c
+        .push(&a, first.to_vec())
+        .await
+        .unwrap()
+        .iter()
+        .all(|o| matches!(o, Outcome::Ok { .. })));
+    assert!(c
+        .push(&a, rest.to_vec())
+        .await
+        .unwrap()
+        .iter()
+        .all(|o| matches!(o, Outcome::Ok { .. })));
+    let mut since = r4;
+    let mut got = 0;
+    let mut pages = 0;
+    loop {
+        let p = c.pull(&b, since).await.unwrap();
+        got += p.records.len();
+        pages += 1;
+        since = p.rev;
+        if !p.more {
+            break;
+        }
+    }
+    assert_eq!((got, pages), (700, 2));
+    // nothing new after that
+    assert!(c.pull(&b, since).await.unwrap().records.is_empty());
+
+    // a device that knows a revision the server doesn't is told to start over
+    let p = c.pull(&b, since + 1000).await.unwrap();
+    assert!(p.reset);
+    assert_eq!(p.records.len(), 500);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sync_is_private_validated_and_deleted_with_the_account() {
+    let s = start(roomy()).await;
+    let c = &s.client;
+    let a = c.register("owner-one", PW, "A").await.unwrap().token;
+    let o = c.register("owner-two", PW, "B").await.unwrap().token;
+    c.push(
+        &a,
+        vec![ch(
+            "settings",
+            "settings",
+            0,
+            Some(json!({"theme": "light"})),
+        )],
+    )
+    .await
+    .unwrap();
+    // another account sees nothing of it, and its own key space is separate
+    assert!(c.pull(&o, 0).await.unwrap().records.is_empty());
+    let r = c
+        .push(
+            &o,
+            vec![ch(
+                "settings",
+                "settings",
+                0,
+                Some(json!({"theme": "dark"})),
+            )],
+        )
+        .await
+        .unwrap();
+    assert!(matches!(r[0], Outcome::Ok { .. }));
+    assert_eq!(
+        c.pull(&a, 0).await.unwrap().records[0]
+            .data
+            .as_ref()
+            .unwrap()["theme"],
+        "light"
+    );
+    // signed-out requests are refused
+    assert_eq!(code(c.pull("fst_nope", 0).await), "unauthorized");
+    // bad changes are refused whole
+    for bad in [
+        ch("tracks", "x", 0, None),
+        ch("like", "", 0, None),
+        ch("like", "a\u{7}", 0, None),
+    ] {
+        assert_eq!(
+            code(c.push(&a, vec![ch("like", "fine", 0, None), bad]).await),
+            "invalid"
+        );
+    }
+    assert_eq!(
+        c.pull(&a, 0).await.unwrap().records.len(),
+        1,
+        "nothing of a refused push was kept"
+    );
+    let too_many: Vec<Change> = (0..501)
+        .map(|i| ch("like", &format!("k{i}"), 0, None))
+        .collect();
+    assert_eq!(code(c.push(&a, too_many).await), "invalid");
+    // deleting the account deletes its synced data
+    c.delete_account(&a, PW).await.unwrap();
+    let a2 = c.register("owner-one", PW, "A").await.unwrap().token;
+    assert!(c.pull(&a2, 0).await.unwrap().records.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_existing_accounts_database_is_upgraded_in_place() {
+    // a database as phase 1 left it: users and sessions, schema version 1
+    let dir = std::env::temp_dir().join(format!("frost-account-mig-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let _cleanup = TempDir(dir.clone());
+    let path = dir.join("accounts.db");
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL, username_key TEXT NOT NULL UNIQUE, pw_hash TEXT NOT NULL, recovery_hash TEXT NOT NULL, created INTEGER NOT NULL, pw_changed INTEGER NOT NULL);
+             CREATE TABLE sessions (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, token_hash TEXT NOT NULL UNIQUE, device TEXT NOT NULL, created INTEGER NOT NULL, last_seen INTEGER NOT NULL, expires INTEGER NOT NULL);
+             CREATE INDEX sessions_user ON sessions(user_id);
+             PRAGMA user_version = 1;
+             INSERT INTO users VALUES (1, 'Kept', 'kept', 'h', 'r', 1, 1);
+             INSERT INTO sessions VALUES (1, 1, 'th', 'dev', 1, 1, 99999999999);",
+        )
+        .unwrap();
+    }
+    // the server opens and upgrades the file
+    let mut cfg = Config::new(path.clone());
+    cfg.limits = roomy();
+    {
+        let app = App::open(cfg.clone()).unwrap();
+        drop(app);
+    }
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let v: i64 = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(v, 2);
+    let cols: Vec<String> = db
+        .prepare("SELECT name FROM pragma_table_info('users')")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(cols.contains(&"rev".to_string()));
+    // the account and its session are still there
+    let kept: (String, i64, i64) = db
+        .query_row(
+            "SELECT username, rev, (SELECT COUNT(*) FROM sessions) FROM users",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(kept, ("Kept".to_string(), 0, 1));
+    // opening again is a no-op
+    drop(db);
+    App::open(cfg).unwrap();
 }

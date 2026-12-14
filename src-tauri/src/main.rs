@@ -18,6 +18,7 @@ use tauri_plugin_dialog::DialogExt;
 
 mod account;
 mod mini;
+mod sync;
 use mini::{Mini, Port};
 
 type Shared = Arc<Engine>;
@@ -1610,6 +1611,8 @@ fn main() {
             app.manage(PendingUpdate::default());
             app.manage(SourceLocks::default());
             app.manage(Mini::default());
+            app.manage(Arc::new(sync::SyncState::default()));
+            sync::start(app.handle().clone());
 
             let base = app.state::<Shared>().audio_base();
             let url = format!("http://localhost:{port}/index.html?audio={}", urlish(&base))
@@ -1702,6 +1705,9 @@ fn main() {
             account::account_change_password,
             account::account_new_recovery,
             account::account_delete,
+            sync::sync_status,
+            sync::sync_set_enabled,
+            sync::sync_now,
             catalog_get,
             catalog_resolve,
             lyrics_local,

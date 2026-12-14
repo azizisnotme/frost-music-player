@@ -1587,3 +1587,9 @@ canvas.viz.preview.tall { height: 280px; }
 .acct .note { margin: 0 0 4px; }
 #b-account.signed { color: var(--accent); }
 @media (max-width: 640px) { .acct { padding: 8px 0 24px; } .acct-hero, .acct-card { padding: 24px 18px 20px; } .acct-head { flex-wrap: wrap; } .acct-code { font-size: 17px; } }
+.sync-state i { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); display: inline-block; }
+.sync-state.syncing i { background: var(--accent); box-shadow: 0 0 8px var(--accent); animation: syncpulse 1s ease-in-out infinite alternate; }
+.sync-state.offline i, .sync-state.signed_out i { background: var(--faint); box-shadow: none; }
+.sync-state.error i { background: var(--danger); box-shadow: 0 0 8px var(--danger); }
+.sync-state.error { color: var(--danger); }
+@keyframes syncpulse { to { opacity: .35; } }

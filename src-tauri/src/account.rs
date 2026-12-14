@@ -13,9 +13,9 @@ const SERVER_KEY: &str = "account.server";
 const KEYRING_SERVICE: &str = "Frost Music Player account";
 
 #[derive(Serialize, Deserialize)]
-struct Stored {
-    token: String,
-    username: String,
+pub(crate) struct Stored {
+    pub(crate) token: String,
+    pub(crate) username: String,
 }
 
 #[derive(Serialize)]
@@ -92,14 +92,14 @@ fn forget(base: &str) {
     }
 }
 /// The stored session for the current server, or the "signed out" message.
-fn signed_in(lib: &Lib) -> Result<(Client, String, Stored), String> {
+pub(crate) fn signed_in(lib: &Lib) -> Result<(Client, String, Stored), String> {
     let c = client(lib)?;
     let base = c.base().to_string();
     let s = load(&base).ok_or("You're signed out. Sign in again.")?;
     Ok((c, base, s))
 }
 /// A server answer that means the session is over also clears it on this device.
-fn fail(base: &str, e: Error) -> String {
+pub(crate) fn fail(base: &str, e: Error) -> String {
     if e.code() == "unauthorized" {
         forget(base);
     }

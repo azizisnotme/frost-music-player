@@ -135,3 +135,27 @@ accounts.example.org {
 Back up `/var/lib/frost/accounts.db` nightly (`sqlite3 accounts.db ".backup /backups/accounts-$(date +%F).db"`).
 The database holds Argon2id hashes and SHA-256 token hashes only; a copy can't be used to sign in, but it
 does list usernames, so keep backups private. Rate limits are kept in memory and reset when the server restarts.
+
+## 9. Phase 2 status (sync)
+
+Synced, when the person turns sync on (off by default): playlists, liked songs, and the look (theme,
+palette, colours, glass, motion, visualizer and record settings) plus shuffle, repeat and autoplay.
+Each device keeps its own volume, audio output, equalizer/DSP, folders, window placement and history.
+
+- **Server**: records `(account, kind, key, rev, data)`; every write gets a new revision; a write made on
+  an old revision is refused with the current record (no silent overwrite). Pull is paged; a server
+  that knows less than the device (restored backup, account re-created) tells it to merge afresh.
+  Limits: 2 MiB per record, 500 changes per push, 64 MiB per account. Deleting the account deletes it all.
+- **Song identity**: streamed songs by video id; files by normalised artist + title, matched to the
+  local copy of closest length. Music files are never sent, only title, artist, album, length and, for
+  streams, the public thumbnail URL. Two different files with the same artist and title count as one song.
+- **Merging** (`frost-account/src/sync.rs`): playlists three-way (both sides' additions and removals
+  kept; if both reorder, the other side's order wins); likes per song (a like or unlike made here since
+  the last sync is kept); settings per key; a playlist edited on one device and deleted on another is kept.
+- **Songs a device doesn't have** stay in the synced playlist and are shown as "N songs aren't on this
+  device"; streamed songs are added to the device's library so they play.
+- **Offline**: a run compares the library with what was last synced, so offline edits are sent on the
+  next run; the Account page shows how many are waiting.
+- **Not yet synced**: listening history, play counts and statistics (planned as per-device counters
+  summed across devices), queue contents. Synced data is stored on the server unencrypted (protected by
+  TLS in transit and the account's access control), not end-to-end encrypted.

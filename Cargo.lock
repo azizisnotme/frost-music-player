@@ -1321,6 +1321,7 @@ version = "2.11.0"
 dependencies = [
  "frost-account",
  "frost-core",
+ "getrandom 0.2.17",
  "keyring",
  "portpicker",
  "serde",

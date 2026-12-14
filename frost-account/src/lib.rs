@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 pub mod client;
 #[cfg(feature = "server")]
 pub mod server;
+pub mod sync;
 
 pub const USERNAME_MIN: usize = 3;
 pub const USERNAME_MAX: usize = 32;

@@ -249,6 +249,27 @@ impl Client {
         self.none(Method::DELETE, "/v1/account", token, Some(body))
             .await
     }
+
+    /// Records changed after revision `since` (one page; see `Pull::more`).
+    pub async fn pull(&self, token: &str, since: i64) -> Result<crate::sync::Pull, Error> {
+        self.some(
+            Method::GET,
+            &format!("/v1/sync?since={since}"),
+            Some(token),
+            None,
+        )
+        .await
+    }
+    pub async fn push(
+        &self,
+        token: &str,
+        changes: Vec<crate::sync::Change>,
+    ) -> Result<Vec<crate::sync::Outcome>, Error> {
+        let body = serde_json::to_value(crate::sync::Push { changes }).unwrap_or_default();
+        self.some::<crate::sync::PushResult>(Method::POST, "/v1/sync", Some(token), Some(body))
+            .await
+            .map(|r| r.results)
+    }
 }
 
 #[cfg(test)]

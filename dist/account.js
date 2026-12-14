@@ -34,6 +34,7 @@ async function acctRefresh() {
   if (A.status.username) {
     if (!['code'].includes(A.stage)) A.stage = 'home';
     A.sessions = await invoke('account_sessions').catch(() => null);
+    S.sync = await invoke('sync_status').catch(() => null);
   } else if (!['create', 'login', 'recover', 'code'].includes(A.stage)) A.stage = 'welcome';
   acctBadge();
 }
@@ -107,8 +108,7 @@ VIEWS.account = () => {
       const rows = !sess ? `<div class="note">${st.offline ? 'The account server can\'t be reached right now.' : 'Loading…'}</div>` : sess.map(x => `<div class="acct-dev ${x.current ? 'cur' : ''}"><i>${icon(/iphone|android/i.test(x.device) ? 'phone' : 'laptop')}</i><div><b>${esc(x.device)}</b>${x.current ? '<span class="tag">This device</span>' : ''}<small>Signed in ${day(x.created)} · active ${ago(x.last_seen)}</small></div>${x.current ? '' : `<button class="btn sm" data-revoke="${x.id}">Sign out</button>`}</div>`).join('');
       p = shell(`<div class="acct-head glass"><div class="acct-avatar">${esc((st.username || '?')[0].toUpperCase())}</div><div><h1>${esc(st.username || '')}</h1><p class="muted">${st.offline ? 'Signed in · offline' : 'Signed in'} · ${esc(st.server.replace(/^https?:\/\//, ''))}</p></div><button class="btn" data-logout>Sign out</button></div>
         ${err}
-        <div class="glass set-group"><h3>Sync</h3>
-          <div class="set"><div class="lbl"><b>${icon('cloud')}Not syncing yet</b><small>Syncing playlists, likes, history and settings between your devices comes in a later update. It will be optional and will never upload your music files.</small></div></div></div>
+        <div class="glass set-group acct-sync"><h3>Sync</h3>${syncCard()}</div>
         <div class="glass set-group"><h3>Signed-in devices</h3><div class="acct-devs">${rows}</div>
           ${sess && sess.length > 1 ? '<div class="acct-acts"><button class="btn" data-revokeall>Sign out of all other devices</button></div>' : ''}</div>
         <div class="glass set-group"><h3>Security</h3>
@@ -197,6 +197,7 @@ function wireAccount(p) {
   const cd = $('[data-codedone]', p);
   if (cd) cd.onclick = async () => { A.code = ''; A.checked = false; A.stage = 'home'; await acctRefresh(); acctRedraw(); };
 
+  wireSync(p);
   const lo = $('[data-logout]', p);
   if (lo) lo.onclick = async () => {
     const reached = await invoke('account_logout').catch(() => false);
@@ -239,6 +240,60 @@ function wireAccount(p) {
     acctRun(async () => { await invoke('account_delete', { password: pass }); A.stage = 'welcome'; A.sessions = null; await acctRefresh(); toast('Account deleted'); });
   };
 }
+
+// ---------------------------------------------------------------- sync
+
+function syncLine(y) {
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  switch (y.state) {
+    case 'syncing': return 'Syncing…';
+    case 'offline': return `Offline. ${y.pending ? n(y.pending, 'change is', 'changes are') + ' kept here and sent when you\'re back online.' : 'Changes are kept here and sent when you\'re back online.'}`;
+    case 'error': return y.error || 'Sync failed. It will try again.';
+    case 'signed_out': return 'Signed out.';
+    default: return y.last_ok ? `Up to date · synced ${ago(y.last_ok)}` : 'Waiting for the first sync…';
+  }
+}
+function syncCard() {
+  const y = S.sync || { enabled: false, state: 'off' };
+  const on = y.enabled;
+  return `<div class="set"><div class="lbl"><b>${icon('cloud')}Sync this device</b><small>Your playlists, liked songs and look follow your account to your other devices. Music files are never uploaded: each device plays its own copies.</small></div><button class="toggle ${on ? 'on' : ''}" data-synctg role="switch" aria-checked="${on}" aria-label="Sync this device"></button></div>
+    ${on ? `<div class="set"><div class="lbl"><b class="sync-state ${esc(y.state)}"><i></i>${esc(syncLine(y))}</b>${y.missing ? `<small>${y.missing === 1 ? '1 song' : `${y.missing} songs`} in synced playlists ${y.missing === 1 ? 'isn\'t' : 'aren\'t'} on this device. ${y.missing === 1 ? 'It stays' : 'They stay'} in the playlists for your other devices.</small>` : ''}</div><button class="btn sm" data-syncnow ${y.state === 'syncing' ? 'disabled' : ''}>Sync now</button></div>` : ''}
+    <div class="set"><div class="lbl"><small>Synced: playlists, liked songs, theme, colours, visualizer, shuffle, repeat and autoplay. Each device keeps its own volume, audio output, equalizer, folders and listening history.</small></div></div>`;
+}
+function syncRedraw() {
+  const box = $('.acct-sync');
+  if (box) { box.innerHTML = `<h3>Sync</h3>${syncCard()}`; hydrate(box); wireSync(box); }
+}
+function wireSync(p) {
+  const tg = $('[data-synctg]', p);
+  if (tg) tg.onclick = async () => {
+    const on = !(S.sync && S.sync.enabled);
+    if (on && !await confirmBox('Sync this device?', 'Playlists, liked songs and the look on this computer are merged with your account: nothing here is replaced or removed. Playlists with the same name become one playlist. Your music files stay on this computer.', 'Turn on sync')) return;
+    S.sync = { ...(S.sync || {}), enabled: on, state: on ? 'syncing' : 'off' }; syncRedraw();
+    try { S.sync = await invoke('sync_set_enabled', { on }); } catch (e) { toast(String(e), true); S.sync = await invoke('sync_status').catch(() => S.sync); }
+    syncRedraw();
+  };
+  const now = $('[data-syncnow]', p);
+  if (now) now.onclick = async () => { S.sync = { ...S.sync, state: 'syncing' }; syncRedraw(); S.sync = await invoke('sync_now').catch(() => S.sync); syncRedraw(); };
+}
+// a change was made here: sync a few seconds later, once the edits settle
+window.syncSoon = debounce(() => { if (S.sync && S.sync.enabled) invoke('sync_now').then(y => { S.sync = y; syncRedraw(); }, () => {}); }, 4000);
+T.event.listen('sync-status', e => { S.sync = e.payload; syncRedraw(); });
+// other devices' changes arrived
+T.event.listen('sync-applied', e => {
+  const a = e.payload || {};
+  if (a.settings) {
+    Object.assign(S.settings, a.settings);
+    if (typeof FrostViz !== 'undefined') S.settings.vizMode = FrostViz.modeOf(S.settings.vizMode);
+    saveSettings(); applyAppearance(); applyTheme();
+    if (typeof applySensitivity === 'function') applySensitivity();
+    if (typeof camChanged === 'function') camChanged(['camYaw', 'camTilt', 'camPersp']);
+    if (typeof vizChanged === 'function') vizChanged();
+    if (typeof vizRelayout === 'function') vizRelayout();
+    if (typeof snowSync === 'function') snowSync(true);
+  }
+  if (a.library) refreshSoon(); else if (a.settings) rerender();
+});
 
 // show whether this device is signed in on the Account button once the app is up
 setTimeout(() => acctRefresh().catch(() => {}), 2500);
