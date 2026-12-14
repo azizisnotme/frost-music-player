@@ -1204,6 +1204,7 @@ impl OnTopOf for tauri_plugin_dialog::FileDialogBuilder<tauri::Wry> {
     }
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 async fn pick_folder(window: Window) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -1217,6 +1218,13 @@ async fn pick_folder(window: Window) -> Result<Option<String>, String> {
     })
     .await
     .map_err(err)
+}
+
+/// Phones have no folder picker; the page shows this message.
+#[cfg(mobile)]
+#[tauri::command]
+async fn pick_folder() -> Result<Option<String>, String> {
+    Err("Choosing a folder isn't available on phones. Use Add files instead.".into())
 }
 
 #[tauri::command]
