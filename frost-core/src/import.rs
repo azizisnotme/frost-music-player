@@ -1768,6 +1768,8 @@ pub async fn from_url(engine: &Engine, url: &str) -> Result<Vec<Parsed>> {
 pub struct Cand {
     pub track: Track,
     pub score: f32,
+    /// the judge's reason: why it fits, or which version or artist it is instead
+    pub why: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -1909,7 +1911,11 @@ pub async fn match_one(
                     } else {
                         score(&want, &t.title, &t.artist, t.dur).min(MAYBE - 0.05)
                     };
-                    Cand { score, track: t }
+                    Cand {
+                        score,
+                        track: t,
+                        why: j.why,
+                    }
                 })
                 .collect();
             c.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -1929,14 +1935,16 @@ pub async fn match_one(
             m.status = "stream".into();
             m.confidence = remote;
             m.track = Some(m.candidates[0].track.clone());
+            m.note = m.candidates[0].why.clone();
         }
         _ => {
             if let Some(c) = m.candidates.first() {
                 m.note = format!(
-                    "Closest result was “{}” by {} ({}%), too different to use",
+                    "Closest result was “{}” by {} ({}%): {}",
                     c.track.title,
                     c.track.artist,
-                    (c.score * 100.0).round()
+                    (c.score * 100.0).round(),
+                    c.why
                 );
             } else if m.note.is_empty() {
                 m.note = "No results for this title and artist".into();
@@ -1947,6 +1955,37 @@ pub async fn match_one(
     m
 }
 
+/// Running counts while matching, for the progress screen.
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq)]
+pub struct Tally {
+    pub done: usize,
+    pub total: usize,
+    /// confident matches
+    pub sure: usize,
+    /// matched, but worth a look
+    pub check: usize,
+    /// nothing close enough was found
+    pub none: usize,
+    /// the search failed (network, rate limit) or was stopped: worth a retry
+    pub failed: usize,
+}
+impl Tally {
+    pub fn add(&mut self, m: &Match) {
+        self.done += 1;
+        if m.status == "none" {
+            if m.note.starts_with("Search failed") || m.note.starts_with("Cancel") {
+                self.failed += 1;
+            } else {
+                self.none += 1;
+            }
+        } else if m.confidence >= SURE {
+            self.sure += 1;
+        } else {
+            self.check += 1;
+        }
+    }
+}
+
 /// Matches tracks four at a time, reporting progress; order is preserved. Setting `cancel`
 /// stops further searches (already finished matches are kept).
 pub async fn match_all(
@@ -1954,7 +1993,7 @@ pub async fn match_all(
     lib: Arc<Library>,
     tracks: Vec<ITrack>,
     cancel: Arc<AtomicBool>,
-    progress: Arc<dyn Fn(usize, usize) + Send + Sync>,
+    progress: Arc<dyn Fn(&Tally) + Send + Sync>,
 ) -> Vec<Match> {
     let rows = Arc::new(lib.all().unwrap_or_default());
     let n = tracks.len();
@@ -1985,13 +2024,24 @@ pub async fn match_all(
         });
     }
     let mut out = vec![Match::default(); n];
-    let mut done = 0;
+    let mut tally = Tally {
+        total: n,
+        ..Default::default()
+    };
     while let Some(r) = set.join_next().await {
-        if let Ok((i, m)) = r {
-            out[i] = m;
+        match r {
+            Ok((i, m)) => {
+                tally.add(&m);
+                out[i] = m;
+            }
+            Err(_) => tally.done += 1,
         }
-        done += 1;
-        progress(done, n);
+        progress(&tally);
+    }
+    // a task that died leaves its slot "none" with a reason rather than an empty row
+    for m in out.iter_mut().filter(|m| m.status.is_empty()) {
+        m.status = "none".into();
+        m.note = "Search failed: the matcher stopped on this song".into();
     }
     out
 }
@@ -2126,6 +2176,50 @@ mod tests {
         );
         assert_eq!(t[4].vid, "dQw4w9WgXcQ");
         assert_eq!(p.warnings.len(), 1);
+    }
+
+    #[test]
+    fn tally_buckets() {
+        let m = |status: &str, confidence: f32, note: &str| Match {
+            status: status.into(),
+            confidence,
+            note: note.into(),
+            ..Default::default()
+        };
+        let mut t = Tally::default();
+        for x in [
+            m("local", 1.0, ""),
+            m("stream", 0.6, ""),
+            m("none", 0.0, "No results for this title and artist"),
+            m("none", 0.0, "Search failed: timeout"),
+            m("none", 0.0, "Canceled"),
+        ] {
+            t.add(&x);
+        }
+        assert_eq!((t.done, t.sure, t.check, t.none, t.failed), (5, 1, 1, 1, 2));
+    }
+
+    /// Transfer-service CSVs (column names as such services commonly write them; not checked against
+    /// a real export file): order, duplicates, Unicode, ISRC and the playlist column survive.
+    #[test]
+    fn transfer_service_csvs() {
+        let a = "title,artist,album,isrc\nTeardrop,Massive Attack,Mezzanine,GBAAA9800157\nSjálfsmynd,Sigur Rós,(),\nTeardrop,Massive Attack,Mezzanine,GBAAA9800157\n";
+        let p = &from_csv(a).unwrap()[0];
+        assert_eq!(
+            p.tracks
+                .iter()
+                .map(|t| t.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Teardrop", "Sjálfsmynd", "Teardrop"]
+        );
+        assert_eq!(p.tracks[1].artist, "Sigur Rós");
+        assert_eq!(p.tracks[0].isrc, "GBAAA9800157");
+        let b = "Track name,Artist name,Album,Playlist name,Type,ISRC\n夜に駆ける,YOASOBI,THE BOOK,Mix,Playlist,JPU901900241\nOne,U2,Achtung Baby,Mix,Playlist,\n";
+        let v = from_csv(b).unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].name, "Mix");
+        assert_eq!(v[0].tracks[0].title, "夜に駆ける");
+        assert_eq!(v[0].tracks[1].album, "Achtung Baby");
     }
 
     #[test]

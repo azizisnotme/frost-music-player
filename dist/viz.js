@@ -11,9 +11,10 @@
   const MODES = [
     ['bars', 'Spectrum'], ['wave', 'Waveform'], ['spectrum', 'Aurora'], ['circle', 'Halo'],
     ['crystal', 'Crystal'], ['ambient', 'Nebula'], ['vinyl', 'Vinyl record'],
+    ['skyline', 'Skyline 3D'], ['terrain', 'Landscape 3D'], ['tunnel', 'Tunnel 3D'],
   ];
   // where a style lives: a band along the bottom, a square stage, or a field that fills the background
-  const KIND = { bars: 'band', wave: 'band', spectrum: 'band', circle: 'stage', crystal: 'stage', vinyl: 'stage', ambient: 'field' };
+  const KIND = { bars: 'band', wave: 'band', spectrum: 'band', circle: 'stage', crystal: 'stage', vinyl: 'stage', ambient: 'field', skyline: 'field', terrain: 'field', tunnel: 'stage' };
   const LEGACY = { art: 'crystal' };   // 'Artwork pulse' was retired: it barely showed and drew nothing beside the lyrics
   const modeOf = m => (KIND[m] ? m : LEGACY[m] || 'bars');
   const TAU = Math.PI * 2;
@@ -331,7 +332,7 @@
     const sm = 1 - Math.pow(1 - (o.calm ? 0.25 : 0.5), dt * 60);
     for (let i = 0; i < m; i++) st.wv[i] += (raw[i] * gain - st.wv[i]) * sm;
     const cy = o.align === 'bottom' ? h * 0.62 : h / 2, amp = h * 0.42 * (o.scale || 1), gk = o.glow == null ? 1 : o.glow;
-    const pts = (arr, k) => { const p = []; for (let i = 0; i < m; i++) { const x = (i / (m - 1)) * w, taper = Math.pow(Math.sin(Math.PI * i / (m - 1)), 0.7); p.push([x, cy + clamp(arr[i], -1.2, 1.2) * amp * taper * k]); } return p; };
+    const pts = (arr, k) => { const p = []; for (let i = 0; i < m; i++) { const x = (i / (m - 1)) * w, taper = Math.pow(Math.max(0, Math.sin(Math.PI * i / (m - 1))), 0.7); p.push([x, cy + clamp(arr[i], -1.2, 1.2) * amp * taper * k]); } return p; };
     // echoes: the shape a moment ago, fainter and flatter, for depth
     if ((st.histTick = (st.histTick || 0) + dt) > 0.06) { st.histTick = 0; st.hist.unshift(Float32Array.from(st.wv)); if (st.hist.length > 3) st.hist.pop(); }
     st.hist.forEach((arr, j) => {
@@ -502,6 +503,157 @@
     }, o.speed, p => { if (p.flow && !o.calm) { p.vx += Math.sin(p.y * 0.008 + ph) * m * 0.004; p.vx *= 0.98; p.vy -= m * 0.004 * (0.3 + e.bass * 2) * dt * 10; } });
     ctx.restore();
   }
+  // ---------------------------------------------------------------- 3D styles
+  // A pinhole camera: world x right, y up, z into the screen; the camera sits at height camY, zn in front
+  // of z = 0. Points behind the camera are never produced (every z drawn is >= 0). Depth is drawn far to
+  // near (painter's order) with fog towards the far plane; nothing here is random: shape is the spectrum.
+  const project = (cam, x, y, z) => { const s = cam.f / (z + cam.zn); return [cam.cx + x * s, cam.hy + (cam.camY - y) * s, s]; };
+  // spectrum history for depth: row 0 is live, older rows recede. Returns how far (0..1) the rows have
+  // scrolled towards the next step, so motion is continuous rather than stepping a row at a time.
+  function history(st, v, dt, rows, every, calm) {
+    if (!st.h3 || !st.h3.length || st.h3[0].length !== v.length) { st.h3 = [Float32Array.from(v)]; st.h3t = 0; }
+    if (calm) { while (st.h3.length < rows) st.h3.push(Float32Array.from(v)); for (const r of st.h3) r.set(v); st.h3.length = rows; return 0; }
+    st.h3t += dt;
+    while (st.h3t >= every) { st.h3t -= every; st.h3.unshift(Float32Array.from(st.h3[0])); }
+    st.h3[0].set(v);
+    if (st.h3.length > rows) st.h3.length = rows;
+    return st.h3t / every;
+  }
+  const mirrorIdx = (j, n) => (j < n ? n - 1 - j : j - n);   // lows in the middle, highs to both edges
+
+  // Skyline: a city of lit prisms on a reflective floor; each row is the spectrum a moment ago
+  function drawSkyline(ctx, w, h, o, st, col, dpr, dt) {
+    const n = clamp(Math.round(w / (64 * dpr)), 8, 16), v = analyse(st, o, n, dt), cols = n * 2, R = 14;
+    const fr = history(st, v, dt, R + 1, 0.075 / (o.speed || 1), o.calm);
+    const W = 8, zn = 2.4, hy = h * 0.2, f = w * 0.5 * zn / W * 1.04;
+    const cam = { cx: w / 2 + (o.calm ? 0 : Math.sin(st.phase * 0.25) * w * 0.02), hy, zn, f, camY: (h * 0.93 - hy) * zn / f };
+    const H = (h * 0.34) * zn / f * (o.scale || 1), cw = 2 * W / cols, bw = cw * 0.64, step = 1.05, bd = step * 0.6;
+    const gk = o.glow == null ? 1 : o.glow, bgA = o.bgA == null ? 0.5 : o.bgA, e = st.e;
+    // floor: receding grid and a light pool that swells with the bass
+    if (bgA > 0) {
+      const [fx, fy] = project(cam, 0, 0, 0.4), pool = ctx.createRadialGradient(fx, fy, 0, fx, fy, w * 0.6);
+      pool.addColorStop(0, rgba(col.a, 0.2 * bgA * (0.35 + e.bass))); pool.addColorStop(1, rgba(col.a, 0));
+      ctx.fillStyle = pool; ctx.fillRect(0, hy, w, h - hy);
+    }
+    const grid = new Path2D();
+    for (let k = 0; k <= R; k++) { const z = (k + fr) * step, [x0, y0] = project(cam, -W, 0, z), [x1] = project(cam, W, 0, z); grid.moveTo(x0, y0); grid.lineTo(x1, y0); }
+    for (let j = 0; j <= cols; j += 2) { const x = -W + j * cw, [a0, b0] = project(cam, x, 0, 0), [a1, b1] = project(cam, x, 0, (R + 1) * step); grid.moveTo(a0, b0); grid.lineTo(a1, b1); }
+    const gg = ctx.createLinearGradient(0, hy, 0, h); gg.addColorStop(0, rgba(col.b, 0)); gg.addColorStop(1, rgba(col.b, 0.16));
+    ctx.strokeStyle = gg; ctx.lineWidth = Math.max(1, dpr * 0.8); ctx.stroke(grid);
+    const order = Array.from({ length: cols }, (_, j) => j).sort((a, b) => Math.abs(b + 0.5 - n) - Math.abs(a + 0.5 - n));
+    for (let k = Math.min(R, st.h3.length - 1); k >= 0; k--) {
+      const row = st.h3[k], z0 = (k + fr) * step, zb = z0 + bd, fog = clamp(z0 / ((R + 1) * step), 0, 1), a = 0.8 * Math.pow(1 - fog, 1.5);
+      if (a < 0.02) continue;
+      const front = new Path2D(), top = new Path2D(), side = new Path2D(), refl = new Path2D();
+      let yTop = Infinity, yBase = 0;
+      for (const j of order) {
+        const hv = Math.max(0.02, Math.min(1.05, row[mirrorIdx(j, n)]) * H), x0 = -W + j * cw + (cw - bw) / 2, x1 = x0 + bw;
+        const p00 = project(cam, x0, 0, z0), p10 = project(cam, x1, 0, z0), p11 = project(cam, x1, hv, z0), p01 = project(cam, x0, hv, z0);
+        const q01 = project(cam, x0, hv, zb), q11 = project(cam, x1, hv, zb);
+        // the face towards the middle is the one the camera sees
+        const sx = x1 < 0 ? x1 : x0 > 0 ? x0 : null;
+        if (sx != null) { const s0 = project(cam, sx, 0, z0), s1 = project(cam, sx, 0, zb), s2 = project(cam, sx, hv, zb), s3 = project(cam, sx, hv, z0); side.moveTo(s0[0], s0[1]); side.lineTo(s1[0], s1[1]); side.lineTo(s2[0], s2[1]); side.lineTo(s3[0], s3[1]); side.closePath(); }
+        if (hv < cam.camY) { top.moveTo(p01[0], p01[1]); top.lineTo(p11[0], p11[1]); top.lineTo(q11[0], q11[1]); top.lineTo(q01[0], q01[1]); top.closePath(); }
+        front.rect(p00[0], p01[1], p10[0] - p00[0], p00[1] - p01[1]);
+        if (k < 6) { const r1 = project(cam, x0, -hv * 0.5, z0); refl.rect(p00[0], p00[1], p10[0] - p00[0], r1[1] - p00[1]); }
+        if (p01[1] < yTop) yTop = p01[1]; yBase = p00[1];
+      }
+      if (k < 6 && bgA > 0) { const rg = ctx.createLinearGradient(0, yBase, 0, yBase + (yBase - yTop) * 0.5); rg.addColorStop(0, rgba(col.a, 0.22 * a * bgA * 2)); rg.addColorStop(1, rgba(col.a, 0)); ctx.fillStyle = rg; ctx.fill(refl); }
+      ctx.fillStyle = rgba(mix(mix(col.b, col.a, 0.3), [0, 0, 0], 0.45), 0.85 * a); ctx.fill(side);
+      const fg = ctx.createLinearGradient(0, yTop, 0, yBase);
+      fg.addColorStop(0, rgba(mix(col.a, col.c, 0.35 * (1 - fog)), 0.95 * a)); fg.addColorStop(1, rgba(mix(col.b, [0, 0, 0], 0.25), 0.7 * a));
+      if (k === 0 && gk > 0) { ctx.save(); ctx.shadowColor = rgba(col.a, 0.7); ctx.shadowBlur = 16 * dpr * gk; ctx.fillStyle = fg; ctx.fill(front); ctx.restore(); }
+      else { ctx.fillStyle = fg; ctx.fill(front); }
+      ctx.fillStyle = rgba(mix(col.c, [255, 255, 255], 0.3), (0.55 + e.treble * 0.4) * a); ctx.fill(top);
+    }
+  }
+
+  // Landscape: the spectrum's recent past as ridges in perspective, each hiding what lies behind it
+  function drawTerrain(ctx, w, h, o, st, col, dpr, dt) {
+    const n = 28, v = analyse(st, o, n, dt), R = 30, pts = n * 2 + 2;
+    const fr = history(st, v, dt, R + 1, 0.05 / (o.speed || 1), o.calm);
+    const W = 9, zn = 1.6, hy = h * 0.34, f = w * 0.5 * zn / W * 1.08;
+    const cam = { cx: w / 2, hy, zn, f, camY: (h * 0.98 - hy) * zn / f };
+    const H = h * 0.5 * zn / f * (o.scale || 1), step = 0.62, gk = o.glow == null ? 1 : o.glow, e = st.e;
+    // a low sun behind the ridges: its size follows the slow bass, its brightness the level
+    const sr = h * (0.16 + st.bassAvg * 0.12), sg = ctx.createRadialGradient(w / 2, hy, 0, w / 2, hy, sr * 2.6);
+    sg.addColorStop(0, rgba(mix(col.c, [255, 255, 255], 0.4), 0.55 + e.level * 0.35)); sg.addColorStop(0.3, rgba(col.a, 0.32)); sg.addColorStop(1, rgba(col.b, 0));
+    ctx.fillStyle = sg; ctx.fillRect(0, 0, w, hy + sr * 2.6);
+    for (let k = Math.min(R, st.h3.length - 1); k >= 0; k--) {
+      const row = st.h3[k], z = (k + fr) * step, fog = clamp(z / ((R + 1) * step), 0, 1), a = Math.pow(1 - fog, 1.15);
+      const ridge = [];
+      for (let i = 0; i < pts; i++) {
+        const u = i / (pts - 1), x = -W + u * 2 * W, j = clamp(Math.round(u * (pts - 1)) - 1, 0, n * 2 - 1);
+        const taper = Math.pow(Math.max(0, Math.sin(Math.PI * u)), 0.6), y = (i === 0 || i === pts - 1) ? 0 : Math.min(1.05, row[mirrorIdx(j, n)]) * H * taper;
+        ridge.push(project(cam, x, y, z));
+      }
+      const [, floorY] = project(cam, 0, 0, z);
+      const body = new Path2D(); body.moveTo(ridge[0][0], floorY); curve(body, ridge, false); body.lineTo(ridge[pts - 1][0], floorY); body.closePath();
+      // occlusion without painting a solid colour: erase what is behind, then tint the face lightly
+      ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = 'rgba(0,0,0,1)'; ctx.fill(body);
+      ctx.globalCompositeOperation = 'source-over';
+      const tg = ctx.createLinearGradient(0, floorY - H * project(cam, 0, 0, z)[2], 0, floorY);
+      tg.addColorStop(0, rgba(col.a, 0.16 * a)); tg.addColorStop(1, rgba(col.b, 0.03 * a)); ctx.fillStyle = tg; ctx.fill(body);
+      const line = new Path2D(); line.moveTo(ridge[0][0], ridge[0][1]); curve(line, ridge, false);
+      ctx.strokeStyle = rgba(mix(col.a, col.c, (1 - fog) * 0.6), 0.95 * a); ctx.lineWidth = Math.max(0.7, 2.4 * dpr * (1 - fog * 0.75));
+      if (k === 0 && gk > 0) { ctx.save(); ctx.shadowColor = rgba(col.a, 0.9); ctx.shadowBlur = 14 * dpr * gk; ctx.stroke(line); ctx.restore(); }
+      else ctx.stroke(line);
+    }
+  }
+
+  // Tunnel: rings shaped by the spectrum fly at the camera and turn; treble throws sparks past it
+  function drawTunnel(ctx, w, h, o, st, col, dpr, dt) {
+    const n = 24, v = analyse(st, o, n, dt), N = 12, M = 48, e = st.e, sc = o.scale || 1;
+    history(st, v, dt, N, 0.07 / (o.speed || 1), o.calm);
+    if (!o.calm) st.travel = ((st.travel || 0) + dt * (o.speed || 1) * (0.35 + e.bass * 1.6)) % N;
+    const tr = o.calm ? 0 : st.travel || 0, sway = o.calm ? 0 : 1;
+    const zn = 1.2, f = Math.min(w, h) * 0.42 * zn * sc;
+    const cam = { cx: w / 2 + Math.sin(st.phase * 0.31) * w * 0.03 * sway, hy: h / 2 + Math.cos(st.phase * 0.23) * h * 0.03 * sway, zn, f, camY: 0 };
+    const gk = o.glow == null ? 1 : o.glow, depth = N * 0.9;
+    // the vanishing point glows with the bass
+    const vg = ctx.createRadialGradient(cam.cx, cam.hy, 0, cam.cx, cam.hy, Math.min(w, h) * (0.18 + e.bass * 0.22));
+    vg.addColorStop(0, rgba(mix(col.c, [255, 255, 255], 0.5), 0.5 + e.level * 0.4)); vg.addColorStop(0.4, rgba(col.a, 0.2)); vg.addColorStop(1, rgba(col.b, 0));
+    ctx.fillStyle = vg; ctx.fillRect(0, 0, w, h);
+    const rings = [];
+    for (let i = 0; i < N; i++) {
+      const z = (((i - tr) % N + N) % N) * 0.9;   // ring i is i steps out; travel brings it closer
+      const age = clamp(Math.round(z / depth * (st.h3.length - 1)), 0, st.h3.length - 1), row = st.h3[age];
+      const rot = (i % 2 ? 1 : -1) * st.phase * 0.18 + i * 0.26, ps = [];
+      for (let k = 0; k < M; k++) {
+        const t = k / M, ang = t * TAU + rot, j = Math.min(n - 1, Math.floor((t < 0.5 ? t : 1 - t) * 2 * n));
+        const r = 1 + Math.min(1.1, row[j]) * 0.42 * (k % 2 ? 1 : 0.8);
+        const p = project(cam, Math.cos(ang) * r, Math.sin(ang) * r, z); ps.push(p);
+      }
+      rings.push({ z, ps });
+    }
+    rings.sort((a, b) => b.z - a.z);
+    for (let i = 0; i < rings.length; i++) {
+      const { z, ps } = rings[i], near = 1 - clamp(z / depth, 0, 1), a = Math.pow(near, 1.4) * (z < 0.35 ? z / 0.35 : 1);
+      if (a < 0.02) continue;
+      const ring = new Path2D(); curve(ring, ps, true);
+      ctx.fillStyle = rgba(col.b, 0.05 * a); ctx.fill(ring);
+      ctx.strokeStyle = rgba(mix(col.b, col.a, near), 0.9 * a); ctx.lineWidth = Math.max(0.6, 2.6 * dpr * near);
+      if (near > 0.8 && gk > 0) { ctx.save(); ctx.shadowColor = rgba(col.a, 0.85); ctx.shadowBlur = 12 * dpr * gk; ctx.stroke(ring); ctx.restore(); }
+      else ctx.stroke(ring);
+      // struts to the next ring out give the tunnel its walls
+      const next = rings[i - 1];
+      if (next) { const lat = new Path2D(); for (let k = 0; k < M; k += 6) { lat.moveTo(ps[k][0], ps[k][1]); lat.lineTo(next.ps[k][0], next.ps[k][1]); } ctx.strokeStyle = rgba(col.c, 0.12 * a); ctx.lineWidth = Math.max(0.5, dpr * near); ctx.stroke(lat); }
+    }
+    // sparks: born in the distance on the treble, they rush past the camera
+    const cap = Math.round(90 * (o.particles == null ? 1 : o.particles) * (o.calm ? 0 : 1));
+    const sp = st.sparks || (st.sparks = []);
+    if (cap > 0) { st.sacc = (st.sacc || 0) + dt * 70 * e.treble; while (st.sacc >= 1 && sp.length < cap) { st.sacc -= 1; const ang = (sp.length * 2.399 + st.phase) % TAU; sp.push({ ang, r: 0.4 + (sp.length % 7) / 7 * 1.1, z: depth, c: sp.length % 3 ? col.a : col.c }); } if (st.sacc > 4) st.sacc = 0; }
+    let m = 0;
+    for (const p of sp) {
+      p.z -= dt * (o.speed || 1) * (3 + e.bass * 6);
+      if (p.z <= 0.05) continue;
+      const [x, y, s] = project(cam, Math.cos(p.ang) * p.r, Math.sin(p.ang) * p.r, p.z), sz = s * 0.05 * dpr;
+      ctx.globalAlpha = clamp((1 - p.z / depth) * 1.2, 0, 1) * 0.9; ctx.drawImage(sprite(p.c), x - sz, y - sz, sz * 2, sz * 2);
+      sp[m++] = p;
+    }
+    sp.length = m; ctx.globalAlpha = 1;
+  }
+
   // a pooled particle system: spawn `rate` per second up to `cap`, move, fade, draw as light
   function emitAndDraw(ctx, st, dt, cap, rate, make, speed, step) {
     const ps = st.parts;
@@ -545,6 +697,9 @@
     else if (mode === 'spectrum') drawAurora(ctx, w, h, o, st, col, dpr, dt);
     else if (mode === 'circle') drawHalo(ctx, w, h, o, st, col, dpr, dt);
     else if (mode === 'crystal') drawCrystal(ctx, w, h, o, st, col, dpr, dt);
+    else if (mode === 'skyline') drawSkyline(ctx, w, h, o, st, col, dpr, dt);
+    else if (mode === 'terrain') drawTerrain(ctx, w, h, o, st, col, dpr, dt);
+    else if (mode === 'tunnel') drawTunnel(ctx, w, h, o, st, col, dpr, dt);
     else drawNebula(ctx, w, h, o, st, col, dpr, dt);
     if (st.fade) {
       const p = (t - st.fade.t0) / 450;
@@ -553,5 +708,5 @@
     }
     return { bass: st.e.bass, mid: st.e.mid, treble: st.e.treble, level: st.e.level };
   }
-  root.FrostViz = { MODES, KIND, modeOf, draw, energy, bins, FROST };
+  root.FrostViz = { MODES, KIND, modeOf, draw, energy, bins, FROST, _test: { project, history, mirrorIdx } };
 })(window);

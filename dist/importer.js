@@ -11,7 +11,8 @@ const PROVIDERS = [
   { id: 'youtube-music', name: 'YouTube Music', color: '#ff4e45', how: 'link', tested: true, tab: 'link', tip: 'Paste a playlist link, or drop the playlists CSV from Google Takeout (YouTube and YouTube Music › playlists).' },
   { id: 'soundcloud', name: 'SoundCloud', color: '#ff7a1a', how: 'link', tested: true, tab: 'link', tip: 'Paste a public set (playlist) link. Large sets take a moment: SoundCloud is read one track at a time.' },
   { id: 'bandcamp', name: 'Bandcamp', color: '#2fa3c4', how: 'link', tested: true, tab: 'link', tip: 'Paste an album link.' },
-  { id: 'spotify', name: 'Spotify', color: '#1ed760', how: 'export', tab: 'file', tip: 'Spotify only shares playlists with registered developer apps. Request your data at spotify.com/account/privacy and drop Playlist1.json here, or drop a CSV made by a playlist exporter.' },
+  { id: 'spotify', name: 'Spotify', color: '#1ed760', how: 'signin', tab: 'link', tip: 'Spotify only shares playlists with apps registered on its developer platform. Sign in with a Spotify app of your own (its Client ID, see the Link tab) and paste playlist or album links; or request your data at spotify.com/account/privacy and drop Playlist1.json, or drop a CSV made by a playlist exporter.' },
+  { id: 'transfer', name: 'Soundiiz / TuneMyMusic', color: '#38bdf8', how: 'csv', tab: 'file', tip: 'Export the playlist as CSV from Soundiiz or TuneMyMusic and drop it here: Frost reads the title, artist, album, duration, ISRC and playlist-name columns.' },
   { id: 'apple-music', name: 'Apple Music / iTunes', color: '#fa2d48', how: 'export', tab: 'file', tip: 'In Music or iTunes on a computer: select the playlist, then File › Library › Export Playlist… as XML or Unicode Text, and drop the file here. A whole Library.xml works too.' },
   { id: 'liner', name: 'Liner', color: '#f472b6', how: 'paste', tab: 'paste', tip: 'Liner has no documented playlist export. Its playlists come from public Spotify, Apple Music, Deezer, SoundCloud and YouTube links: paste the original Deezer, YouTube or SoundCloud link here (Spotify and Apple Music need their export files, see those entries), or copy the track names from Liner and paste them.' },
   { id: 'tidal', name: 'TIDAL', color: '#d9e7ff', how: 'csv', tab: 'file', tip: 'Export the playlist to CSV with a playlist transfer service, or select the tracks in TIDAL, copy them and paste here.' },
@@ -22,7 +23,7 @@ const PROVIDERS = [
   { id: 'folder', name: 'Music folder', color: '#93c5fd', how: 'folder', tab: 'folder', tip: 'Adds a folder of audio files to the library and turns it into a playlist.' },
   { id: 'web', name: 'Other website', color: '#94a3b8', how: 'auto', tab: 'link', tip: 'Any page that publishes its track list in standard structured data (schema.org MusicPlaylist) or links a playlist file. Frost says so when it finds nothing.' },
 ];
-const HOW = { link: 'Link', export: 'Export file', csv: 'CSV or paste', file: 'File', paste: 'Paste', folder: 'Folder', auto: 'Auto-detect' };
+const HOW = { link: 'Link', signin: 'Sign-in or export', export: 'Export file', csv: 'CSV or paste', file: 'File', paste: 'Paste', folder: 'Folder', auto: 'Auto-detect' };
 const SRC_NAMES = { deezer: 'Deezer', youtube: 'YouTube', 'youtube-music': 'YouTube Music', soundcloud: 'SoundCloud', bandcamp: 'Bandcamp', spotify: 'Spotify', 'apple-music': 'Apple Music' };
 
 const IMP0 = () => ({ stage: 'start', tab: 'link', url: '', text: '', provQ: '', provSel: '', parsed: [], pi: 0, rows: [], done: 0, total: 0, filter: 'all', dups: false, error: '', origin: null, doneSets: [] });
@@ -56,13 +57,14 @@ async function analyze(origin) {
 }
 async function matchSet(i) {
   const st = imp(), p = st.parsed[i];
-  Object.assign(st, { stage: 'matching', pi: i, rows: [], done: 0, total: p.tracks.length, filter: 'all' });
+  Object.assign(st, { stage: 'matching', pi: i, rows: [], done: 0, total: p.tracks.length, filter: 'all', tally: null });
+  openSession(st, p);
   rerenderIf('import');
   const ms = await invoke('import_match', { tracks: p.tracks }).catch(e => { toast(String(e), true); return null; });
   if (S.imp !== st) return;
   if (!ms) { st.stage = st.parsed.length > 1 ? 'pick' : 'start'; rerenderIf('import'); return; }
-  const cancelled = ms.length < p.tracks.length;
-  st.rows = ms.map((m, k) => ({ m, include: m.status !== 'none', want: m.want || p.tracks[k] }));
+  const cancelled = ms.length < p.tracks.length || ms.some(m => m.status === 'none' && /^cancel/i.test(m.note || ''));
+  st.rows = ms.map((m, k) => ({ m, include: m.status !== 'none', want: m.want && (m.want.title || m.want.artist || m.want.isrc) ? m.want : p.tracks[k] }));
   // anything the matcher didn't reach (cancelled) is listed as not matched, never dropped
   for (let k = ms.length; k < p.tracks.length; k++) st.rows.push({ m: { status: 'none', confidence: 0, candidates: [], note: 'cancelled' }, include: false, want: p.tracks[k] });
   st.cancelled = cancelled;
@@ -84,9 +86,55 @@ function band(r) { return r.m.status === 'none' ? 'none' : r.m.confidence >= SUR
 function record(h) {
   loadHistory().then(list => {
     const origin = h.origin && h.origin.kind === 'text' && h.origin.value.length > 200000 ? null : h.origin;
+    if (h.replaces) { const k = list.findIndex(x => x.id === h.replaces); if (k >= 0) list.splice(k, 1); delete h.replaces; }
     list.unshift({ id: Date.now(), at: Date.now(), ...h, origin });
     saveHistory();
     rerenderIf('import');
+  });
+}
+
+/** An import in progress is kept in the history as "Interrupted" until it is saved or dismissed, so
+ *  closing Frost (or leaving the page) mid-way leaves a way back: Run again. */
+function openSession(st, p) {
+  if (st.retryOf) return;
+  const id = st.histId || (st.histId = Date.now());
+  loadHistory().then(list => {
+    const k = list.findIndex(x => x.id === id); if (k >= 0) list.splice(k, 1);
+    const origin = st.origin && st.origin.kind === 'text' && st.origin.value.length > 200000 ? null : st.origin;
+    list.unshift({ id, at: Date.now(), name: p.name || 'Playlist', source: p.source, label: p.label, total: p.tracks.length, imported: 0, status: 'interrupted', failed: [], warnings: [], origin });
+    saveHistory();
+  });
+}
+function closeSession(st) {
+  if (!st.histId) return;
+  const id = st.histId; st.histId = null;
+  loadHistory().then(list => { const k = list.findIndex(x => x.id === id); if (k >= 0) { list.splice(k, 1); saveHistory(); } });
+}
+const isRetry = r => r.m.status === 'none' && /^(search failed|cancel)/i.test(r.m.note || '');
+/** Matches the failed and unchecked rows again, in place: order, choices and the rest are kept. */
+async function retryRows(st) {
+  const idx = st.rows.map((r, i) => isRetry(r) ? i : -1).filter(i => i >= 0);
+  if (!idx.length) return;
+  const back = { filter: st.filter };
+  Object.assign(st, { stage: 'matching', done: 0, total: idx.length, tally: null });
+  rerenderIf('import');
+  const ms = await invoke('import_match', { tracks: idx.map(i => st.rows[i].want) }).catch(e => { toast(String(e), true); return null; });
+  if (S.imp !== st) return;
+  (ms || []).forEach((m, k) => { const r = st.rows[idx[k]]; r.m = m; r.include = m.status !== 'none'; r.manual = false; });
+  st.cancelled = st.rows.some(r => r.m.status === 'none' && /^cancel/i.test(r.m.note || ''));
+  await reloadLibrary();
+  markDups(st);
+  Object.assign(st, back, { stage: 'preview' });
+  rerenderIf('import');
+}
+/** Same name as a playlist that exists: a separate copy, or add the new songs to that playlist. */
+function clashChoice(name) {
+  return modal(`<h3>“${esc(name)}” already exists</h3><p>Frost never overwrites a playlist. Add the songs that aren't in it yet to the end of the existing one (its order and songs stay as they are), or create a separate copy.</p>
+    <div class="btns"><button class="btn" data-x>Cancel</button><button class="btn" data-copy>Create a copy</button><button class="btn primary" data-merge>Add to existing</button></div>`, (m, done) => {
+    $('[data-x]', m).onclick = () => done(null);
+    $('[data-copy]', m).onclick = () => done('copy');
+    $('[data-merge]', m).onclick = () => done('merge');
+    $('[data-merge]', m).focus();
   });
 }
 
@@ -95,7 +143,10 @@ async function confirmImport() {
   const name0 = (st.name ?? p.name ?? '').trim() || 'Imported playlist';
   if (st.retryOf) st.name = st.retryOf.name;
   const taken = new Set(S.playlists.map(x => x.name.toLowerCase()));
-  let name = name0, n = 2; while (taken.has(name.toLowerCase())) name = `${name0} (${n++})`;
+  const same = !st.retryOf && S.playlists.find(x => x.name.toLowerCase() === name0.toLowerCase());
+  const how = same ? await clashChoice(same.name) : 'copy';
+  if (!how) return;
+  let name = name0, n = 2; while (how === 'copy' && taken.has(name.toLowerCase())) name = `${name0} (${n++})`;
   st.stage = 'saving'; rerenderIf('import');
   const ids = [], failed = [], seen = new Set();
   for (const r of st.rows) {
@@ -114,22 +165,28 @@ async function confirmImport() {
   }
   try {
     // a retry of unmatched songs tops up the playlist it came from, when that still exists
-    const into = st.retryOf && S.playlists.find(x => x.id === st.retryOf.playlistId);
+    const into = st.retryOf ? S.playlists.find(x => x.id === st.retryOf.playlistId) : how === 'merge' ? same : null;
     if (into && ids.length) await invoke('playlist_set', { id: into.id, tracks: into.tracks.concat(ids.filter(i => !into.tracks.includes(i))) });
     const pid = into ? into.id : ids.length ? await invoke('playlist_create', { name, tracks: ids }) : null;
     S.playlists = await invoke('playlist_list');
     const missing = failed.filter(f => !f.skipped).length;
-    record({ name, source: p.source, label: p.label, total: p.tracks.length, imported: ids.length, status: !ids.length ? 'failed' : missing || st.cancelled ? 'partial' : 'done', failed, warnings: p.warnings, origin: st.origin, playlistId: pid });
+    if (into) name = into.name;
+    record({ replaces: st.histId, name, source: p.source, label: p.label, total: p.tracks.length, imported: ids.length, status: !ids.length ? 'failed' : missing || st.cancelled ? 'partial' : 'done', failed, warnings: p.warnings, origin: st.origin, playlistId: pid });
+    st.histId = null;
     st.doneSets.push(st.pi);
     if (st.parsed.length > 1 && st.doneSets.length < st.parsed.filter(x => x.tracks.length).length) { st.stage = 'pick'; toast(`Created “${name}” with ${plural(ids.length, 'song')}`); rerenderIf('import'); return; }
     S.imp = null;
-    if (pid != null) { toast(`Created “${name}” with ${plural(ids.length, 'song')}`); go('playlist', pid); }
+    if (pid != null) { toast(into ? `Added ${plural(ids.filter(i => !into.tracks.includes(i)).length, 'new song')} to “${name}”` : `Created “${name}” with ${plural(ids.length, 'song')}`); go('playlist', pid); }
     else { toast('Nothing was imported', true); rerender(); }
   } catch (e) { st.stage = 'preview'; fail(e); rerenderIf('import'); }
 }
 
 async function retryHistory(h, failedOnly) {
-  if (!failedOnly) { if (!h.origin) { toast('This import has no saved source to retry', true); return; } S.imp = IMP0(); go('import'); analyze(h.origin); return; }
+  if (!failedOnly) {
+    if (!h.origin) { toast('This import has no saved source to retry', true); return; }
+    S.imp = IMP0(); if (h.status === 'interrupted') S.imp.histId = h.id;   // resuming takes over its own entry
+    go('import'); analyze(h.origin); return;
+  }
   const tracks = h.failed.filter(f => !f.skipped).map(f => ({ title: f.title || '', artist: f.artist || '', album: f.album || '', dur: f.dur || 0, isrc: f.isrc || '' }));
   if (!tracks.length) return;
   S.imp = IMP0();
@@ -162,7 +219,7 @@ function startView(st) {
       ${st.error ? `<div class="note err" style="margin:12px 0 0">${esc(st.error)}</div>` : ''}
       <div class="imp-pane">${{
         link: `<label class="faint">Playlist or album link</label><div class="row"><input class="field" id="imp-url" placeholder="https://…" value="${esc(st.url)}" spellcheck="false"><button class="btn primary" data-go-url>${icon('search')}Read</button></div>
-          <div class="detect" id="imp-detect">${detectLine(st.url)}</div>`,
+          <div class="detect" id="imp-detect">${detectLine(st.url)}</div><div id="imp-sp"></div>`,
         file: `<div class="drop" data-pick>${icon('import')}<b>Drop a playlist file anywhere in Frost</b><span class="faint">or click to choose one: M3U, M3U8, PLS, XSPF, CSV, TSV, JSON, XML, TXT</span></div>`,
         paste: `<label class="faint">One song per line</label><textarea class="field" id="imp-text" rows="9" placeholder="Daft Punk - One More Time&#10;Bohemian Rhapsody by Queen&#10;1. Massive Attack – Teardrop 5:29&#10;https://youtu.be/…">${esc(st.text)}</textarea>
           <div class="row" style="justify-content:space-between"><span class="faint" id="imp-count">${plural(st.text.split('\n').filter(l => l.trim()).length, 'line')}</span><button class="btn primary" data-go-text>${icon('search')}Find these songs</button></div>`,
@@ -189,12 +246,45 @@ function startView(st) {
   const goUrl = () => { const v = $('#imp-url', n).value.trim(); st.url = v; if (!/^https?:\/\//i.test(v)) { st.error = 'Paste a full link starting with https://'; rerender(); return; } analyze({ kind: 'url', value: v }); };
   const goText = () => { const v = $('#imp-text', n).value; st.text = v; if (!v.trim()) return; analyze({ kind: 'text', value: v }); };
   const url = $('#imp-url', n);
-  if (url) { url.onkeydown = e => { if (e.key === 'Enter') goUrl(); }; url.oninput = () => { st.url = url.value; $('#imp-detect', n).innerHTML = detectLine(url.value); }; url.onpaste = () => setTimeout(() => { st.url = url.value.trim(); if (/^https?:\/\/\S+$/i.test(st.url)) goUrl(); }, 0); }
+  if (url) { url.onkeydown = e => { if (e.key === 'Enter') goUrl(); }; url.oninput = () => { st.url = url.value; $('#imp-detect', n).innerHTML = detectLine(url.value); spotifyPanel($('#imp-sp', n), st); }; url.onpaste = () => setTimeout(() => { st.url = url.value.trim(); spotifyPanel($('#imp-sp', n), st); if (/^https?:\/\/\S+$/i.test(st.url) && (spotifyOn || !/spotify\.(com|link)/i.test(st.url))) goUrl(); }, 0); }
   const ta = $('#imp-text', n);
   if (ta) ta.oninput = () => { st.text = ta.value; $('#imp-count', n).textContent = plural(ta.value.split('\n').filter(l => l.trim()).length, 'line'); };
   $('#imp-pq', n).oninput = debounce(e => { st.provQ = e.target.value; rerender(); refocus('imp-pq'); }, 150);
   historyBlock($('#imp-hist', n));
+  const sp = $('#imp-sp', n);
+  if (sp) spotifyPanel(sp, st);
   return n;
+}
+/** Spotify sign-in: shown on the Link tab once Spotify is chosen or a Spotify link is pasted. */
+let spotifyOn = false;
+function spotifyPanel(box, st) {
+  const want = st.provSel === 'spotify' || /spotify\.(com|link)|^spotify:/i.test(st.url || '');
+  invoke('spotify_status').then(on => {
+    const changed = on !== spotifyOn; spotifyOn = on;
+    if (changed) { const d = $('#imp-detect'); if (d) d.innerHTML = detectLine(st.url); }
+    if (!box.isConnected) return;
+    if (!want && !on) { box.innerHTML = ''; return; }
+    box.innerHTML = on
+      ? `<div class="sp-box"><span class="ok-dot"></span><span>Signed in to Spotify for this session: playlist and album links are read through Spotify.</span><span class="spacer"></span><button class="btn sm" data-sp-out>Sign out</button></div>`
+      : `<div class="sp-box col"><b>Read Spotify links with your own Spotify app</b>
+        <div class="row"><input class="field" id="sp-id" placeholder="Client ID (32 characters)" value="${esc(S.settings.spotifyClientId || '')}" spellcheck="false" autocomplete="off"><button class="btn primary" data-sp-in>Sign in with Spotify</button></div>
+        <details><summary class="faint">How to get a Client ID</summary><ol class="faint">
+          <li>Open developer.spotify.com/dashboard and create an app (Web API).</li>
+          <li>Add the redirect URI <code>http://127.0.0.1:43219/callback</code>.</li>
+          <li>Under User Management, add the Spotify account you'll sign in with. Spotify's Personal tier allows up to 5 accounts per app and needs Premium on the app owner's account.</li>
+          <li>Copy the Client ID here and sign in. Sign-in happens on Spotify's own page: Frost never sees your password, needs no client secret, and forgets the sign-in when it closes.</li></ol>
+          <p class="faint">Spotify doesn't share its own editorial or personalised playlists (Discover Weekly, Daily Mix…) with other apps: use your data export for those.</p></details></div>`;
+    const inb = $('[data-sp-in]', box), outb = $('[data-sp-out]', box);
+    if (inb) inb.onclick = async () => {
+      const id = $('#sp-id', box).value.trim();
+      if (/^[0-9a-f]{32}$/i.test(id)) { S.settings.spotifyClientId = id; saveSettings(); }
+      inb.disabled = true; inb.textContent = 'Waiting for Spotify…';
+      try { await invoke('spotify_connect', { clientId: id }); toast('Signed in to Spotify'); }
+      catch (e) { toast(String(e && e.message || e), true); }
+      rerenderIf('import');
+    };
+    if (outb) outb.onclick = async () => { await invoke('spotify_disconnect').catch(fail); rerenderIf('import'); };
+  }).catch(() => {});
 }
 /** Client-side hint only; the backend decides for real. */
 function detectLine(u) {
@@ -204,6 +294,7 @@ function detectLine(u) {
   const id = (map.find(([re]) => re.test(host)) || [])[1];
   const x = PROVIDERS.find(p => p.id === id);
   if (!x) return `<span class="faint">${esc(host)}: Frost will look for a track list on the page.</span>`;
+  if (x.id === 'spotify') return spotifyOn ? '<span class="ok-dot"></span>Spotify link: Frost reads it through your Spotify sign-in.' : '<span class="warn-dot"></span>Spotify: sign in with your own Spotify app below to read this link, or import Spotify\'s export file.';
   return x.how === 'link' ? `<span class="ok-dot"></span>${esc(x.name)} link: Frost can read this directly.` : `<span class="warn-dot"></span>${esc(x.name)}: links can't be read by other apps. ${esc(x.tip)}`;
 }
 async function importFolder() {
@@ -229,15 +320,21 @@ function busyView(st) {
   const p = st.parsed[st.pi], frac = st.total ? st.done / st.total : 0;
   const n = el(`<div class="glass imp-busy">
     <div class="spinner"></div><h3>${label}</h3>
-    ${st.stage === 'matching' ? `<p class="muted">${esc(p.name || 'Playlist')} · ${esc(p.label)}</p><div class="bar"><i style="width:${Math.round(frac * 100)}%"></i></div><div class="faint" id="imp-prog">${st.done} of ${st.total}</div>
+    ${st.stage === 'matching' ? `<p class="muted">${esc(p.name || 'Playlist')} · ${esc(p.label)}</p><div class="bar"><i style="width:${Math.round(frac * 100)}%"></i></div><div class="faint" id="imp-prog">${st.done} of ${st.total}</div><div class="stats imp-tally" id="imp-tally">${tallyHtml(st.tally)}</div>
       <p class="faint" style="font-size:12px">Each song is checked against your library first, then the streaming catalogue.</p><button class="btn" data-cancel>${icon('x')}Stop</button>` : ''}
     ${st.stage === 'analyzing' && st.origin && st.origin.kind === 'url' ? `<p class="faint">${esc(st.origin.value)}</p>` : ''}</div>`);
   n.addEventListener('click', e => { if (e.target.closest('[data-cancel]')) invoke('import_cancel'); });
   return n;
 }
-function updateMatchProgress(done, total) {
+function tallyHtml(t) {
+  t = t || { sure: 0, check: 0, none: 0, failed: 0 };
+  return `<span class="s-high"><b>${t.sure}</b> matched</span><span class="s-check"><b>${t.check}</b> to check</span><span class="s-none"><b>${t.none}</b> not found</span><span><b>${t.failed}</b> failed or stopped</span>`;
+}
+function updateMatchProgress(t) {
   const st = S.imp; if (!st || st.stage !== 'matching') return;
-  st.done = done; st.total = total;
+  const { done, total } = t;
+  st.done = done; st.total = total; st.tally = t;
+  const tl = $('#imp-tally'); if (tl) tl.innerHTML = tallyHtml(t);
   const pr = $('#imp-prog'); if (!pr) return;
   pr.textContent = `${done} of ${total}`;
   const bar = $('.imp-busy .bar i'); if (bar) bar.style.width = `${Math.round(done / Math.max(1, total) * 100)}%`;
@@ -272,11 +369,11 @@ function pickView(st) {
 
 function previewView(st) {
   const p = st.parsed[st.pi], rows = st.rows;
-  const c = { high: 0, check: 0, none: 0, dup: 0, local: 0, stream: 0 };
-  rows.forEach(r => { c[band(r)]++; if (r.dup) c.dup++; if (r.m.status === 'local') c.local++; if (r.m.status === 'stream') c.stream++; });
+  const c = { high: 0, check: 0, none: 0, dup: 0, local: 0, stream: 0, retry: 0 };
+  rows.forEach(r => { c[band(r)]++; if (r.dup) c.dup++; if (r.m.status === 'local') c.local++; if (r.m.status === 'stream') c.stream++; if (isRetry(r)) c.retry++; });
   const willAdd = rows.filter(r => r.include && r.m.status !== 'none' && (st.dups || !r.dup)).length;
   const art = p.art || rows.map(r => r.m.track && r.m.track.thumb || (r.m.lib_id != null && artOf(S.tracks.get(r.m.lib_id)))).find(Boolean) || '';
-  const shown = rows.map((r, i) => [r, i]).filter(([r]) => st.filter === 'all' || (st.filter === 'dup' ? r.dup : band(r) === st.filter));
+  const shown = rows.map((r, i) => [r, i]).filter(([r]) => st.filter === 'all' || (st.filter === 'dup' ? r.dup : st.filter === 'retry' ? isRetry(r) : band(r) === st.filter));
   const n = el(`<div class="imp-prev">
     <div class="hero chero glass" style="padding:18px">${art ? `<div class="hero-bg" style="background-image:url('${esc(artSize(art, 300))}')"></div>` : ''}
       <div class="cover">${art ? imgTag(art, 600) : icon('queue')}</div>
@@ -285,10 +382,11 @@ function previewView(st) {
         <div class="stats">
           <span><b>${rows.length}</b> songs</span><span class="s-high"><b>${c.high}</b> matched</span><span class="s-check"><b>${c.check}</b> to check</span><span class="s-none"><b>${c.none}</b> not found</span><span><b>${c.dup}</b> duplicates</span>
           <span class="faint">${c.local} from your library · ${c.stream} streamed</span></div>
-        ${st.cancelled ? '<div class="note">Matching was stopped: the remaining songs are listed as not found.</div>' : ''}
+        ${st.cancelled ? '<div class="note">Matching was stopped: the remaining songs are listed as not checked.</div>' : ''}
+        ${c.retry ? `<div class="row" style="margin-top:8px"><button class="btn sm" data-retry>${icon('refresh')}Retry ${plural(c.retry, 'failed or unchecked song')}</button></div>` : ''}
         ${(p.warnings || []).length ? `<details class="warn"><summary>${plural(p.warnings.length, 'warning')}</summary>${p.warnings.map(w => `<div>${esc(w)}</div>`).join('')}</details>` : ''}
       </div></div>
-    <div class="toolbar imp-tools"><div class="chips">${[['all', 'All', rows.length], ['high', 'Matched', c.high], ['check', 'To check', c.check], ['none', 'Not found', c.none], ['dup', 'Duplicates', c.dup]].map(([k, l, k2]) => `<button class="chip ${st.filter === k ? 'on' : ''}" data-f="${k}">${l}<small>${k2}</small></button>`).join('')}</div>
+    <div class="toolbar imp-tools"><div class="chips">${[['all', 'All', rows.length], ['high', 'Matched', c.high], ['check', 'To check', c.check], ['none', 'Not found', c.none], ['dup', 'Duplicates', c.dup], ['retry', 'Failed', c.retry]].map(([k, l, k2]) => `<button class="chip ${st.filter === k ? 'on' : ''}" data-f="${k}">${l}<small>${k2}</small></button>`).join('')}</div>
       <span class="spacer"></span><label class="check"><input type="checkbox" id="imp-dups" ${st.dups ? 'checked' : ''}>Keep duplicates</label></div>
     <div class="imp-rows">${shown.map(([r, i]) => impRow(r, i)).join('') || '<div class="note">Nothing in this group.</div>'}</div>
     <div class="imp-foot glass"><span class="muted">${plural(willAdd, 'song')} will be added${c.none ? ` · ${c.none} not found ${c.none === 1 ? 'is' : 'are'} kept in the import history for a retry` : ''}</span><span class="spacer"></span>
@@ -296,7 +394,8 @@ function previewView(st) {
   n.addEventListener('click', e => {
     const f = e.target.closest('[data-f]'); if (f) { st.filter = f.dataset.f; rerender(); return; }
     if (e.target.closest('[data-ok]')) { st.name = $('#imp-name', n).value; confirmImport(); return; }
-    if (e.target.closest('[data-x]')) { S.imp = null; rerender(); return; }
+    if (e.target.closest('[data-x]')) { closeSession(st); S.imp = null; rerender(); return; }
+    if (e.target.closest('[data-retry]')) { retryRows(st); return; }
     const row = e.target.closest('[data-r]'); if (!row) return;
     const r = rows[Number(row.dataset.r)];
     if (e.target.closest('[data-inc]')) { r.include = e.target.closest('[data-inc]').checked; rerender(); return; }
@@ -315,13 +414,13 @@ function matchInfo(r) {
 }
 function impRow(r, i) {
   const b = band(r), x = matchInfo(r), w = r.want;
-  const badge = { high: `<span class="conf high" title="Confidence ${Math.round(r.m.confidence * 100)}%">${icon('check')}${Math.round(r.m.confidence * 100)}%</span>`, check: `<span class="conf check" title="Close but not certain: check it">${Math.round(r.m.confidence * 100)}% · check</span>`, none: `<span class="conf none">Not found</span>` }[b];
+  const badge = { high: `<span class="conf high" title="Confidence ${Math.round(r.m.confidence * 100)}%">${icon('check')}${Math.round(r.m.confidence * 100)}%</span>`, check: `<span class="conf check" title="Close but not certain: check it${r.m.note ? ` (${esc(r.m.note)})` : ''}">${Math.round(r.m.confidence * 100)}% · check</span>`, none: `<span class="conf none">Not found</span>` }[b];
   return `<div class="ir ${b} ${r.include ? '' : 'off'}" data-r="${i}">
     <input type="checkbox" data-inc ${r.include ? 'checked' : ''} ${r.m.status === 'none' ? 'disabled' : ''} title="Include">
     <span class="irn">${i + 1}</span>
     <div class="irw"><div class="tt">${esc(w.title || '(no title)')}</div><div class="ta">${esc(w.artist || '')}${w.album ? ` · ${esc(w.album)}` : ''}${w.dur ? ` · ${fmt(w.dur)}` : ''}</div></div>
     <span class="arrow">${icon('next')}</span>
-    ${x ? `<div class="irm" data-prev title="Play a preview"><div class="th">${x.art ? `<img src="${esc(x.art)}" alt="" loading="lazy">` : icon('music')}</div><div style="min-width:0"><div class="tt">${esc(x.title)}</div><div class="ta">${esc(x.artist)} · ${x.dur ? fmt(x.dur) : ''} · ${x.where}${r.manual ? ' · chosen by you' : ''}</div></div></div>` : `<div class="irm empty faint">${r.m.note === 'cancelled' ? 'Not checked' : 'No version found'}</div>`}
+    ${x ? `<div class="irm" data-prev title="Play a preview"><div class="th">${x.art ? `<img src="${esc(x.art)}" alt="" loading="lazy">` : icon('music')}</div><div style="min-width:0"><div class="tt">${esc(x.title)}</div><div class="ta">${esc(x.artist)} · ${x.dur ? fmt(x.dur) : ''} · ${x.where}${r.manual ? ' · chosen by you' : ''}</div></div></div>` : `<div class="irm empty faint" title="${esc(r.m.note || '')}">${/^cancel/i.test(r.m.note || '') ? 'Not checked' : r.m.note ? esc(r.m.note) : 'No version found'}</div>`}
     ${badge}${r.dup ? '<span class="conf dup">Duplicate</span>' : ''}
     <button class="btn sm" data-fix>${r.m.status === 'none' ? 'Search' : 'Change'}</button></div>`;
 }
@@ -361,7 +460,7 @@ function resolveRow(r) {
 async function historyBlock(box) {
   const list = await loadHistory();
   if (!list.length || !box.isConnected) return;
-  const ST = { done: ['ok', 'Imported'], partial: ['warn', 'Partly imported'], failed: ['err', 'Failed'] };
+  const ST = { done: ['ok', 'Imported'], partial: ['warn', 'Partly imported'], failed: ['err', 'Failed'], interrupted: ['warn', 'Interrupted'] };
   box.append(el(`<section class="block"><div class="block-head"><h2>${icon('clock')}Import history</h2><span class="spacer"></span><button class="more" data-hclear>Clear</button></div>
     <div class="hist">${list.slice(0, 30).map((h, i) => `<div class="hrow" data-h="${i}"><div style="min-width:0"><b>${esc(h.name)}</b><div class="faint">${esc(h.label || SRC_NAMES[h.source] || h.source || '')} · ${new Date(h.at).toLocaleString()} · ${h.imported} of ${h.total} songs</div>
       ${h.warnings && h.warnings.length ? `<div class="faint hw">${esc(h.warnings.slice(0, 2).join(' · '))}</div>` : ''}</div><span class="spacer"></span><span class="badge ${ST[h.status][0]}">${ST[h.status][1]}</span>

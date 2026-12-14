@@ -2,11 +2,11 @@
 
 use frost_core::audio::Stream;
 use frost_core::download::{self, DlItem, DlTrack, Downloads, DupCheck, Job};
-use frost_core::import;
 use frost_core::library::{self, LibTrack, Library, Playlist, ScanReport};
 use frost_core::model::{Lyrics, Track};
 use frost_core::playlist::{self, Format};
 use frost_core::search::SearchConfig;
+use frost_core::{import, spotify};
 use frost_core::{Engine, EngineOptions};
 use serde::Serialize;
 use std::collections::HashSet;
@@ -940,11 +940,28 @@ struct ImportCancel(Arc<AtomicBool>);
 #[tauri::command]
 async fn import_analyze(
     engine: State<'_, Shared>,
+    auth: State<'_, SpotifyAuth>,
     kind: String,
     value: String,
 ) -> Result<Vec<import::Parsed>, String> {
     match kind.as_str() {
-        "url" => import::from_url(&engine, &value).await.map_err(err),
+        "url" => {
+            // with a Spotify sign-in, Spotify links are read through Spotify's own API
+            if let Some((what, id)) = spotify::link(&value) {
+                if let Some(token) = spotify_token(&engine, &auth).await? {
+                    return match spotify::fetch(&engine.http, spotify::API, &token, what, &id).await {
+                        Ok(p) => Ok(vec![p]),
+                        Err(e) => Ok(vec![import::Parsed {
+                            source: "spotify".into(),
+                            label: "Spotify".into(),
+                            help: format!("{e} You can still import it from a file: request your data at spotify.com/account/privacy (Playlist1.json) or export the playlist to CSV, then drop the file here."),
+                            ..Default::default()
+                        }]),
+                    };
+                }
+            }
+            import::from_url(&engine, &value).await.map_err(err)
+        }
         "text" => import::from_text(&value, "", Path::new(".")).map_err(err),
         "file" => {
             let p = PathBuf::from(&value);
@@ -965,12 +982,6 @@ async fn import_analyze(
     }
 }
 
-#[derive(Clone, Serialize)]
-struct MatchProgress {
-    done: usize,
-    total: usize,
-}
-
 #[tauri::command]
 async fn import_match(
     app: AppHandle,
@@ -986,8 +997,8 @@ async fn import_match(
         lib.inner().clone(),
         tracks,
         cancel.0.clone(),
-        Arc::new(move |done, total| {
-            let _ = emit.emit("import", MatchProgress { done, total });
+        Arc::new(move |t: &import::Tally| {
+            let _ = emit.emit("import", *t);
         }),
     )
     .await;
@@ -1006,6 +1017,78 @@ async fn import_match(
 #[tauri::command]
 fn import_cancel(cancel: State<'_, ImportCancel>) {
     cancel.0.store(true, Ordering::Relaxed);
+}
+
+/// The Spotify sign-in for this session. Memory only: closing Frost signs out.
+#[derive(Default)]
+struct SpotifyAuth(tokio::sync::Mutex<Option<spotify::Token>>);
+
+/// A usable access token, refreshed when it is about to expire; None when not signed in.
+async fn spotify_token(engine: &Engine, auth: &SpotifyAuth) -> Result<Option<String>, String> {
+    let mut g = auth.0.lock().await;
+    let Some(t) = g.as_ref() else { return Ok(None) };
+    if !t.fresh() {
+        match spotify::refresh(&engine.http, spotify::ACCOUNTS, t).await {
+            Ok(n) => *g = Some(n),
+            Err(_) => {
+                *g = None;
+                return Err("The Spotify sign-in expired. Sign in to Spotify again.".into());
+            }
+        }
+    }
+    Ok(g.as_ref().map(|t| t.access.clone()))
+}
+
+/// Opens Spotify's sign-in page in the browser and waits (up to 3 minutes) for it to come back.
+#[tauri::command]
+async fn spotify_connect(
+    engine: State<'_, Shared>,
+    auth: State<'_, SpotifyAuth>,
+    client_id: String,
+) -> Result<(), String> {
+    let client_id = client_id.trim().to_string();
+    if !spotify::valid_client_id(&client_id) {
+        return Err("That isn't a Spotify Client ID: it is the 32-character code shown on your app's page in the Spotify developer dashboard.".into());
+    }
+    let verifier = spotify::random_token(64).map_err(err)?;
+    let state = spotify::random_token(16).map_err(err)?;
+    let (server, redirect) = spotify::listen().map_err(err)?;
+    let url = spotify::authorize_url(
+        &client_id,
+        &redirect,
+        &state,
+        &spotify::challenge(&verifier),
+    );
+    tauri_plugin_opener::open_url(&url, None::<&str>).map_err(err)?;
+    let code = tauri::async_runtime::spawn_blocking(move || {
+        spotify::wait_for_code(&server, &state, std::time::Duration::from_secs(180))
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)?;
+    let t = spotify::exchange(
+        &engine.http,
+        spotify::ACCOUNTS,
+        &client_id,
+        &code,
+        &verifier,
+        &redirect,
+    )
+    .await
+    .map_err(err)?;
+    *auth.0.lock().await = Some(t);
+    Ok(())
+}
+
+#[tauri::command]
+async fn spotify_status(auth: State<'_, SpotifyAuth>) -> Result<bool, String> {
+    Ok(auth.0.lock().await.is_some())
+}
+
+#[tauri::command]
+async fn spotify_disconnect(auth: State<'_, SpotifyAuth>) -> Result<(), String> {
+    *auth.0.lock().await = None;
+    Ok(())
 }
 
 // ---------- catalogue (Deezer + Apple RSS) ----------
@@ -1521,6 +1604,7 @@ fn main() {
             app.manage(lib);
             app.manage(dl);
             app.manage(ImportCancel::default());
+            app.manage(SpotifyAuth::default());
             app.manage(Port(port));
             app.manage(PendingUpdate::default());
             app.manage(SourceLocks::default());
@@ -1602,6 +1686,9 @@ fn main() {
             import_analyze,
             import_match,
             import_cancel,
+            spotify_connect,
+            spotify_status,
+            spotify_disconnect,
             catalog_get,
             catalog_resolve,
             lyrics_local,

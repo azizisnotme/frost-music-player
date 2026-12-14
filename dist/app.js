@@ -3034,7 +3034,7 @@ function wireChrome() {
     $$('[data-minicorner]').forEach(b => { const on = b.dataset.minicorner === corner; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
   });
   applyMiniButtons();
-  T.event.listen('import', e => updateMatchProgress(e.payload.done, e.payload.total));
+  T.event.listen('import', e => updateMatchProgress(e.payload));
 }
 function saveQueueNow() {
   invoke('state_set', { key: 'queue', value: JSON.stringify({ ids: S.queue, auto: S.queue.filter(id => S.auto.has(id)), manual: S.queue.filter(id => S.manual.has(id)), mode: S.qmode, qi: S.qi, pos: audio.src ? audio.currentTime : S.pendingStart }) }).catch(() => {});

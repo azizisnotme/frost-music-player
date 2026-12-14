@@ -1521,3 +1521,12 @@ canvas.viz.preview.tall { height: 280px; }
 /* a record, halo or crystal behind the words is dimmer than the nebula: the lyrics stay the brightest thing */
 #lyr-full > .lf-viz.fill.dim { opacity: .3; }
 .lyrics-page:has(> .lp-band) .lp-scroll { -webkit-mask-image: linear-gradient(180deg, #000 82%, transparent); mask-image: linear-gradient(180deg, #000 82%, transparent); }
+
+/* 2.11 import: live tally, Spotify sign-in */
+.imp-tally { justify-content: center; margin: 2px 0 6px; }
+.sp-box { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding: 10px 12px; border-radius: 12px; background: var(--hover); font-size: 13px; }
+.sp-box.col { flex-direction: column; align-items: stretch; }
+.sp-box .row { display: flex; gap: 8px; }
+.sp-box .row .field { flex: 1; }
+.sp-box ol { margin: 6px 0; padding-left: 18px; line-height: 1.55; }
+.sp-box code { font-size: 12px; user-select: all; }

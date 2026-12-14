@@ -15,6 +15,7 @@ pub mod model;
 pub mod offline;
 pub mod playlist;
 pub mod search;
+pub mod spotify;
 pub mod stream;
 
 use anyhow::Result;

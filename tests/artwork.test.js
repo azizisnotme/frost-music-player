@@ -60,4 +60,42 @@ const noisy = (x, y) => [(x * 37 + y * 91) % 200 + 30, (x * 53 + y * 17) % 180 +
   assert.strictEqual(V.modeOf('art'), 'crystal'); assert.strictEqual(V.modeOf('nope'), 'bars');
   for (const [m] of V.MODES) assert(V.KIND[m], `${m} has a place`);
 }
+// 7. every style draws on a stand-in canvas: silence, a loud song, reduced motion, small and huge sizes.
+// Every coordinate handed to the canvas must be finite (a NaN or an infinity means a point projected
+// from behind the camera or a division by zero), and the 3D camera never sees a point behind itself.
+{
+  const bad = [];
+  let cur = '';
+  const finite = (name, args) => { for (const v of args) if (typeof v === 'number' && !Number.isFinite(v)) bad.push(`${cur}: ${name}(${args.join(',')})`); };
+  const grad = () => ({ addColorStop() {} });
+  class Path2D { constructor() { return new Proxy({}, { get: (_, k) => (...a) => finite(`path.${String(k)}`, a) }); } }
+  const g2d = () => new Proxy({ globalAlpha: 1, globalCompositeOperation: 'source-over' }, {
+    get: (o, k) => k in o ? o[k] : k === 'measureText' ? s => ({ width: String(s).length * 7 }) : k.startsWith('create') ? (...a) => { finite(k, a); return grad(); } : (...a) => finite(String(k), a),
+    set: (o, k, v) => { o[k] = v; return true; },
+  });
+  ctx.Path2D = Path2D;
+  ctx.document.createElement = () => ({ width: 0, height: 0, getContext: g2d });
+  const V = ctx.FrostViz, loud = new Uint8Array(1024).map((_, i) => 255 - (i >> 2)), wave = new Uint8Array(1024).map((_, i) => 128 + Math.round(100 * Math.sin(i / 9)));
+  for (const [m] of V.MODES) {
+    for (const [cw, ch] of [[320, 120], [1920, 1080], [1, 1]]) {
+      for (const calm of [false, true]) {
+        cur = `${m} ${cw}x${ch}${calm ? ' calm' : ''}`;
+        const canvas = { clientWidth: cw, clientHeight: ch, width: 0, height: 0, getContext: g2d };
+        let t = 1000, e;
+        for (let f = 0; f < 90; f++) { t += 16.7; e = V.draw(canvas, { mode: m, freq: f < 20 ? new Uint8Array(1024) : loud, wave, t, dpr: 1, calm, colors: V.FROST }); }
+        assert(Number.isFinite(e.level), `${m} level`);
+        if (cw > 1 && !calm && m !== 'vinyl') assert(e.bass > 0.2, `${m} responds to a loud signal: ${e.bass}`);
+      }
+    }
+  }
+  assert.deepStrictEqual(bad.slice(0, 5), [], 'all canvas coordinates are finite');
+  const { project, history, mirrorIdx } = V._test, cam = { cx: 100, hy: 50, zn: 2, f: 300, camY: 1 };
+  assert.deepStrictEqual(Array.from(project(cam, 0, 1, 0).slice(0, 2)), [100, 50], 'a point at eye height in the middle lands on the horizon centre');
+  assert(project(cam, 0, 0, 10)[1] < project(cam, 0, 0, 1)[1], 'the floor rises towards the horizon with depth');
+  assert.deepStrictEqual([0, 3, 4, 7].map(j => mirrorIdx(j, 4)), [3, 0, 0, 3], 'lows in the middle, highs at the edges');
+  const st = {}, a = new Float32Array([1, 2]);
+  history(st, a, 0.01, 5, 0.05, false); history(st, new Float32Array([3, 4]), 0.06, 5, 0.05, false);
+  assert.deepStrictEqual(Array.from(st.h3[0]), [3, 4], 'row 0 is live'); assert.deepStrictEqual(Array.from(st.h3[1]), [1, 2], 'older rows keep the past');
+  history(st, a, 1, 5, 0.05, false); assert.strictEqual(st.h3.length, 5, 'history is bounded');
+}
 console.log('artwork + viz: all checks passed');

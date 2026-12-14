@@ -150,7 +150,7 @@ async fn matching_finds_the_song_and_refuses_nonsense() {
         lib,
         tracks,
         Arc::new(AtomicBool::new(false)),
-        Arc::new(|_, _| {}),
+        Arc::new(|_| {}),
     )
     .await;
     for x in &m {

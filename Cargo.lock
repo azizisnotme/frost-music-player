@@ -1206,6 +1206,7 @@ name = "frost-core"
 version = "2.10.0"
 dependencies = [
  "anyhow",
+ "getrandom 0.2.17",
  "lofty",
  "regex",
  "reqwest 0.12.28",
