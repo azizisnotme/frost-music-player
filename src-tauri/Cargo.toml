@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+# phones load the app as a library (staticlib on iOS, cdylib on Android); desktop links the rlib
+name = "frost_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [[bin]]
 name = "frost"
 path = "src/main.rs"
@@ -15,8 +20,6 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
-tauri-plugin-localhost = "2"
-tauri-plugin-updater = "2"
 portpicker = "0.1"
 frost-core = { path = "../frost-core" }
 frost-account = { path = "../frost-account", features = ["client"] }
@@ -26,6 +29,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 getrandom = "0.2"
+
+# desktop only: neither plugin supports iOS or Android
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+tauri-plugin-updater = "2"
+tauri-plugin-localhost = "2"
 
 [target.'cfg(windows)'.dependencies]
 # mini player window styles (WS_EX_TOOLWINDOW, no-activate show, rounded corners); already in the tree via tao
