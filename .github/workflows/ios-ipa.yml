@@ -1,0 +1,46 @@
+# Builds an UNSIGNED iPhone app (.ipa) on a GitHub macOS runner. No Apple account, certificate or
+# secret is used or stored here. Sign and install the IPA on your own computer with your Apple ID
+# (for example with Sideloadly); see docs/IOS-TEST-BUILD.md.
+name: iOS test build (unsigned IPA)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios-build]
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install the Tauri CLI and XcodeGen
+        run: |
+          npm install -g @tauri-apps/cli@2.13.0
+          brew install xcodegen
+
+      - name: Generate the Xcode project
+        run: tauri ios init --ci
+
+      - name: Build the unsigned IPA
+        run: tauri ios build --no-sign --target aarch64 --ci
+
+      - name: List the result
+        run: find src-tauri/gen/apple/build -name '*.ipa' -exec ls -l {} \;
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frost-ios-unsigned
+          path: src-tauri/gen/apple/build/**/*.ipa
+          if-no-files-found: error
+          retention-days: 14
