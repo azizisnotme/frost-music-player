@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, Window};
 use tauri_plugin_dialog::DialogExt;
 
@@ -1188,13 +1188,29 @@ fn state_set(lib: State<'_, Lib>, key: String, value: String) -> Result<(), Stri
 
 // ---------- dialogs ----------
 
+/// Desktop dialogs sit on top of Frost's window; phones have no parent window to attach to.
+trait OnTopOf: Sized {
+    fn on_top_of(self, window: &Window) -> Self;
+}
+
+impl OnTopOf for tauri_plugin_dialog::FileDialogBuilder<tauri::Wry> {
+    #[cfg(desktop)]
+    fn on_top_of(self, window: &Window) -> Self {
+        self.set_parent(window)
+    }
+    #[cfg(mobile)]
+    fn on_top_of(self, _: &Window) -> Self {
+        self
+    }
+}
+
 #[tauri::command]
 async fn pick_folder(window: Window) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         window
             .dialog()
             .file()
-            .set_parent(&window)
+            .on_top_of(&window)
             .blocking_pick_folder()
             .and_then(|p| p.into_path().ok())
             .map(|p| p.to_string_lossy().into_owned())
@@ -1206,7 +1222,7 @@ async fn pick_folder(window: Window) -> Result<Option<String>, String> {
 #[tauri::command]
 async fn pick_files(window: Window, kind: String) -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let d = window.dialog().file().set_parent(&window);
+        let d = window.dialog().file().on_top_of(&window);
         let d = if kind == "playlist" {
             d.add_filter(
                 "Playlists and exports",
@@ -1235,7 +1251,7 @@ async fn pick_save(window: Window, name: String) -> Result<Option<String>, Strin
         window
             .dialog()
             .file()
-            .set_parent(&window)
+            .on_top_of(&window)
             .set_file_name(name)
             .add_filter("M3U8 playlist", &["m3u8"])
             .add_filter("M3U playlist", &["m3u"])
@@ -1399,7 +1415,7 @@ struct UpdateInfo {
 /// The release found by the last check, kept so Install uses exactly what the user was shown.
 #[cfg(desktop)]
 #[derive(Default)]
-struct PendingUpdate(Mutex<Option<tauri_plugin_updater::Update>>);
+struct PendingUpdate(std::sync::Mutex<Option<tauri_plugin_updater::Update>>);
 
 #[cfg(desktop)]
 #[tauri::command]
