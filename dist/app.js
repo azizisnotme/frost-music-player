@@ -616,6 +616,9 @@ function renderPlayer() {
   // the song changed (or paused/resumed): the home card follows it
   const room = $('.room[data-hero]');
   if (room && S.route.v === 'home' && room.dataset.hero !== heroKey()) rerender();
+  // Now playing follows the song too (it used to keep the first song's title until the page was reopened)
+  const now = S.route.v === 'now' && $('.now[data-id]');
+  if (now) { if (!t) rerender(); else if (now.dataset.id !== String(t.id)) fillNow(now, t); }
   const p = $('#player');
   p.classList.toggle('has-track', !!t);
   p.classList.toggle('playing', !!t && !audio.paused);
@@ -2097,19 +2100,16 @@ VIEWS.now = () => {
   const art = artOf(t), kind = S.settings.viz ? vizKind() : '', vinyl = kind === 'stage';
   // a record, halo or crystal takes the artwork's place (the cover sits by the title); a band runs under the
   // cover; the nebula fills the page behind everything
-  const p = el(`<div class="now ${vinyl ? 'vinyl' : ''}">${kind === 'field' ? '<div class="np-field"></div>' : ''}<div class="np-left">${vinyl ? '<div class="np-deck"></div>' : `<div class="np-art">${art ? imgTag(art, 900) : icon('music')}</div>
+  const p = el(`<div class="now ${vinyl ? 'vinyl' : ''}">${kind === 'field' ? '<div class="np-field"></div>' : ''}<div class="np-left">${vinyl ? '<div class="np-deck"></div>' : `<div class="np-art"></div>
     <div class="np-viz"></div>`}
-    <div class="np-meta">${vinyl ? `<div class="np-thumb">${art ? imgTag(art, 200) : icon('music')}</div>` : ''}<div style="min-width:0;flex:1"><div class="np-kicker">Now playing</div><h1>${esc(t.title)}</h1><div class="muted">${esc(t.artist)}${t.album ? ' · ' + esc(t.album) : ''}</div>
+    <div class="np-meta">${vinyl ? '<div class="np-thumb"></div>' : ''}<div style="min-width:0;flex:1"><div class="np-kicker">Now playing</div><h1></h1><div class="muted np-by"></div>
     <div class="np-acts"><span class="faint lyr-src" style="font-size:12px"></span>${offsetCtl()}<span class="spacer"></span><button class="btn sm" data-n="full" title="Full-screen lyrics (L)">${icon('expand')}Full-screen lyrics</button></div></div></div></div>
     <div class="np-side"><div class="np-lyrics"><div id="lyr-box"></div></div><div class="np-next"><div class="block-head"><h2 style="font-size:15px">Up next</h2><button class="more" data-n="queue">Open queue</button></div><div id="np-up"></div></div></div></div>`);
   const box = $('#lyr-box', p);
   box.innerHTML = lyricsHTML(); hydrate(box);
   wireLyrics(box);
   if (S.lyr.key !== lyrKey(t)) fetchLyrics(t);
-  const up = S.queue.slice(S.qi + 1, S.qi + 31);
-  const upBox = $('#np-up', p);
-  if (up.length) upBox.append(songList(up, { album: false, scroller: $('.np-next', p), isCurrent: () => false, onPlay: i => { S.qi = S.qi + 1 + i; load(S.queue[S.qi]); rerender(); } }));
-  else upBox.append(el(`<div class="note">Nothing queued next.</div>`));
+  fillNow(p, t);
   $('.np-next', p).addEventListener('scroll', () => lists.forEach(l => l.render()), { passive: true });
   if (kind === 'stage') $('.np-deck', p).append(vizCanvas(''));
   else if (kind === 'band') $('.np-viz', p).append(vizCanvas('', 'band'));
@@ -2122,6 +2122,24 @@ VIEWS.now = () => {
   setTimeout(rerenderLyricsHead, 0);
   return p;
 };
+
+/** The parts of Now playing that belong to the song: refilled in place when the next one starts, so the
+ *  visualizer canvas (and the record's crossfade between covers) keeps running. */
+function fillNow(p, t) {
+  const art = artOf(t);
+  p.dataset.id = t.id;
+  $('h1', p).textContent = t.title;
+  $('.np-by', p).textContent = `${t.artist || ''}${t.album ? ' · ' + t.album : ''}`;
+  const a = $('.np-art', p), th = $('.np-thumb', p);
+  if (a) a.innerHTML = art ? imgTag(art, 900) : icon('music');
+  if (th) th.innerHTML = art ? imgTag(art, 200) : icon('music');
+  if (a || th) hydrate(p);
+  const up = S.queue.slice(S.qi + 1, S.qi + 31), upBox = $('#np-up', p);
+  lists = lists.filter(l => !upBox.contains(l.root));   // the old Up next list is replaced, not kept rendering
+  upBox.innerHTML = '';
+  if (up.length) upBox.append(songList(up, { album: false, scroller: $('.np-next', p), isCurrent: () => false, onPlay: i => { S.qi = S.qi + 1 + i; load(S.queue[S.qi]); rerender(); } }));
+  else upBox.append(el(`<div class="note">Nothing queued next.</div>`));
+}
 
 // search ---------------------------------------------------------------
 function localSearch(q) {
