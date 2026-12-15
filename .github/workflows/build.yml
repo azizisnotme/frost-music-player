@@ -80,7 +80,7 @@ jobs:
             # no key at all: still release. latest.json then carries an empty signature, which installed
             # copies refuse to install by themselves; they offer the release page instead (never stranded)
             Write-Host 'No signing key: building without updater artifacts'
-            cargo tauri build --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}'
+            cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'  # PowerShell 7 passes the quotes as they are
           }
           if ($LASTEXITCODE) { exit 1 }
 
