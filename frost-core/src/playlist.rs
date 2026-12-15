@@ -56,10 +56,9 @@ pub(crate) fn youtube_id(s: &str) -> Option<String> {
         s[i..]
             .split(['?', '&'])
             .find_map(|kv| kv.strip_prefix("v="))?
-    } else if let Some(i) = s.find("youtu.be/") {
-        s[i + 9..].split(['?', '&', '/']).next()?
     } else {
-        return None;
+        let i = s.find("youtu.be/")?;
+        s[i + 9..].split(['?', '&', '/']).next()?
     };
     crate::audio::valid_id(id).then(|| id.to_string())
 }
