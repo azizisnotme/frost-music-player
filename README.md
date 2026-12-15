@@ -1,6 +1,6 @@
 # Frost Music Player (Rust + Tauri 2)
 
-A Windows desktop music player: your local library, YouTube streaming through yt-dlp (which Frost downloads and keeps up to date by itself), synced lyrics, playlists, a universal playlist importer, a Discover page built on public catalogue data, a live audio visualizer, a floating mini player, and downloads of openly licensed music from the Internet Archive.
+A Windows desktop music player (with early Android and iPhone test builds, see [Phones](#phones-test-builds)): your local library, YouTube streaming through yt-dlp (which Frost downloads and keeps up to date by itself), synced lyrics, playlists, a universal playlist importer, a Discover page built on public catalogue data, a live audio visualizer, a floating mini player, and downloads of openly licensed music from the Internet Archive.
 
 ## What changed in 2.6
 
@@ -50,9 +50,11 @@ A Windows desktop music player: your local library, YouTube streaming through yt
 | Path | What it is |
 |---|---|
 | `frost-core/` | The engine. `search`, `audio`, `stream`, `blob`, `lyrics`: YouTube search, audio resolve, local stream relay and lyrics (unchanged from the original backend). `library`: SQLite library, folder scanning (tags and cover art through `lofty`), playlists, play stats, favorites, UI state. `playlist`: M3U/M3U8/PLS/Frost JSON parse and write. `download`: Internet Archive search and the download manager. `import`: format detection, link providers and track matching for Universal import. `catalog`: cached, host-restricted access to Deezer's public API and Apple's RSS charts. |
-| `src-tauri/` | The desktop shell. Opens the frameless window, serves `dist/`, exposes the commands below. |
+| `src-tauri/` | The app shell. Opens the frameless window, serves `dist/`, exposes the commands below. `src/lib.rs` holds the app (`run()`), which phones load as a library; `src/main.rs` only calls it. |
 | `src-tauri/wix/main.wxs` | Tauri's stock MSI template with one change: a per-user install (no admin prompt). |
 | `.github/workflows/build.yml` | Windows CI: format, clippy, tests, the MSI, and a signed GitHub Release on a `v*` tag. |
+| `.github/workflows/ios-ipa.yml` | iPhone test build: an unsigned IPA on a macOS runner, on pushes to `main` or by hand. |
+| `.github/workflows/android-apk.yml` | Android test build: an arm64 APK on an Ubuntu runner, signed with a throwaway key, on pushes to `main` or by hand. |
 | `tests/` | `lyrics-sync.test.js` checks the karaoke maths against real word timings (`tests/data`, lyric text replaced by placeholders). `dsp.test.js` measures the audio processing (`dist/dsp.js`). `radio.test.js` checks autoplay's song identity, duplicate rules, scoring and variety (`dist/radio.js`). |
 | `dist/` | The UI, plain JS with no build step: `index.html`, `app.css`, `app.js`, `discover.js` (Discover and catalogue pages), `importer.js` (Universal import), `viz.js` (visualizer drawing, shared with the mini window), `artwork.js` (cover colours and letterbox detection), `mini.html`/`mini.js` (floating mini player) and `fos-lyrics.js` (LRCMux → LRCLIB → lyrics.ovh). |
 
@@ -83,6 +85,18 @@ Without the key, build with `cargo tauri build --config '{"bundle":{"createUpdat
 None for the user to install. WebView2 ships with Windows 10 and 11 (the installer fetches it if it is missing). **yt-dlp** is only needed for online songs: on first launch Frost downloads the official Windows build (`yt-dlp_win.zip`, about 24 MB) from yt-dlp's GitHub releases, checks it against the release's `SHA2-256SUMS`, unpacks it into `%APPDATA%\app.frost.desktop\bin\yt-dlp` and runs `-U` once a day. A missing or damaged copy is fetched again; Settings › Streaming engine › Repair does it on demand. No Python, no PATH changes, nothing outside Frost's own folders. Local music plays without it.
 
 The MSI installs per-user (no admin prompt) to `%LOCALAPPDATA%\Frost Music Player`. User data lives in `%APPDATA%\app.frost.desktop`: `frost-library.sqlite` (library, playlists, settings, queue, download history), `frost-cache.sqlite` (search and lyrics cache), `art/` (extracted covers), `audio/` (streamed-audio cache).
+
+## Phones (test builds)
+
+Early builds that prove Frost builds and installs on phones. They are the desktop interface on a phone, not the phone version yet, and neither has been tested on a real device.
+
+| | Android | iPhone |
+|---|---|---|
+| Get it | [Pre-release `android-test-1`](https://github.com/azizisnotme/frost-music-player/releases/tag/android-test-1), or the newest **frost-android-test** artifact under Actions › Android test build (APK) | The newest **frost-ios-unsigned** artifact under Actions › iOS test build (unsigned IPA) |
+| Install | Open the APK on the phone and allow *Install unknown apps* ([docs/ANDROID-TEST-BUILD.md](docs/ANDROID-TEST-BUILD.md)) | Sign and install from Windows with your own Apple ID through Sideloadly; it stops opening after 7 days with a free Apple ID ([docs/IOS-TEST-BUILD.md](docs/IOS-TEST-BUILD.md)) |
+| Updating | Uninstall the old test build first (each build has a new throwaway key) | Install the new IPA the same way |
+
+What doesn't work on phones yet: the layout is the desktop one; music may stop when the screen is off or the app is in the background, with no lock-screen or notification controls; YouTube streaming can't run (yt-dlp doesn't run on phones); Add folder says to use Add files instead; on Android, sign-in isn't kept after closing the app. In-app updates, the floating player and the window buttons are desktop only.
 
 ## Commands the UI calls
 
