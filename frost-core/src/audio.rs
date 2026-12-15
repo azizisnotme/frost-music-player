@@ -126,6 +126,11 @@ const ASSET: &str = "yt-dlp_macos";
 const ASSET: &str = "yt-dlp_linux";
 const RELEASES: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
 
+/// yt-dlp has no Android or iPhone build, so phones never download it and say so instead.
+const ON_PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+const PHONE_NO_ENGINE: &str =
+    "YouTube songs can't play on phones yet; your own files and downloads still play";
+
 fn private_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("bin").join("yt-dlp")
 }
@@ -522,6 +527,14 @@ impl Resolver {
     /// Fetches Frost's own yt-dlp in the background (first run, damaged copy, or the user's Repair).
     /// The old copy, if any, keeps working until the new one is verified and swapped in.
     pub fn provision(self: &Arc<Self>, data_dir: PathBuf) {
+        if ON_PHONE {
+            // test build 1 downloaded the Linux copy, which a phone can't run: drop it
+            let _ = std::fs::remove_dir_all(private_dir(&data_dir));
+            if let Ok(mut p) = self.problem.lock() {
+                *p = Some(PHONE_NO_ENGINE.into());
+            }
+            return;
+        }
         if self.provisioning.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -777,6 +790,7 @@ impl Failure {
                 "the streaming engine couldn't read the page (it may need an update)"
             }
             Failure::Busy => "the streaming engine is pausing after repeated errors",
+            Failure::NoEngine if ON_PHONE => PHONE_NO_ENGINE,
             Failure::NoEngine => "the streaming engine isn't set up",
         }
     }
@@ -787,7 +801,9 @@ pub fn classify(err: &str) -> Failure {
     let has = |ks: &[&str]| ks.iter().any(|k| e.contains(k));
     if has(&["cooling down"]) {
         Failure::Busy
-    } else if has(&["yt-dlp", "engine"]) && has(&["not found", "missing", "isn't set up"]) {
+    } else if e.contains("on phones")
+        || (has(&["yt-dlp", "engine"]) && has(&["not found", "missing", "isn't set up"]))
+    {
         Failure::NoEngine
     } else if has(&["private video"]) {
         Failure::Private
@@ -978,6 +994,7 @@ mod tests {
         assert!(!unplayable("ERROR: Unable to download webpage: timed out"));
         assert!(!unplayable("resolver is cooling down"));
         let c = |e: &str| classify(e);
+        assert_eq!(c(PHONE_NO_ENGINE), Failure::NoEngine);
         assert_eq!(
             c("ERROR: [youtube] 5qZQEq_C3vc: Video unavailable. This video is not available"),
             Failure::Blocked
