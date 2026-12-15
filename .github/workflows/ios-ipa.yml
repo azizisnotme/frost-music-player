@@ -6,7 +6,12 @@ name: iOS test build (unsigned IPA)
 on:
   workflow_dispatch:
   push:
-    branches: [ios-build]
+    branches: [main]
+
+# a newer push to main replaces a build still running
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

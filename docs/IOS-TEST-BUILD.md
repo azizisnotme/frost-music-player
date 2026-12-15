@@ -4,7 +4,7 @@ GitHub builds an **unsigned** `.ipa`; you sign and install it from your Windows 
 Apple ID. Your Apple ID never goes to GitHub or into this repository.
 
 ## Build
-1. GitHub → Actions → **iOS test build (unsigned IPA)** → Run workflow (or push to `ios-build`).
+1. GitHub → Actions → **iOS test build (unsigned IPA)** → Run workflow (it also runs on every push to `main`).
 2. When it finishes, download the artifact **frost-ios-unsigned** (a zip holding the `.ipa`).
 
 ## Sign and install (Windows)

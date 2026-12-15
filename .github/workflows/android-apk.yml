@@ -7,7 +7,12 @@ name: Android test build (APK)
 on:
   workflow_dispatch:
   push:
-    branches: [android-build]
+    branches: [main]
+
+# a newer push to main replaces a build still running
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

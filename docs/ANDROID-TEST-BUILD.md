@@ -4,7 +4,7 @@ GitHub builds an arm64 APK (almost every Android phone from the last eight years
 throwaway key. No Google account or Play Console is involved.
 
 ## Build
-1. GitHub → Actions → **Android test build (APK)** → Run workflow (or push to `android-build`).
+1. GitHub → Actions → **Android test build (APK)** → Run workflow (it also runs on every push to `main`).
 2. When it finishes, download the artifact **frost-android-test** (a zip holding the `.apk`).
 
 ## Install
