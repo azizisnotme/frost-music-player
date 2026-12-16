@@ -1758,6 +1758,8 @@ pub fn run() {
             account::account_sessions,
             account::account_revoke,
             account::account_revoke_others,
+            account::account_admin_users,
+            account::account_admin_act,
             account::account_change_password,
             account::account_new_recovery,
             account::account_delete,

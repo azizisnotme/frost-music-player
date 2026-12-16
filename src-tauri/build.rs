@@ -62,6 +62,8 @@ const COMMANDS: &[&str] = &[
     "account_sessions",
     "account_revoke",
     "account_revoke_others",
+    "account_admin_users",
+    "account_admin_act",
     "account_change_password",
     "account_new_recovery",
     "account_delete",

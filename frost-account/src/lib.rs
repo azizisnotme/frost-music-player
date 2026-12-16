@@ -187,6 +187,28 @@ impl std::fmt::Debug for Session {
 pub struct Me {
     pub username: String,
     pub created: i64,
+    /// older servers don't send it
+    #[serde(default)]
+    pub admin: bool,
+}
+
+/// One account as an admin sees it: no secrets, no synced data, only counts.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AdminUser {
+    pub username: String,
+    pub created: i64,
+    pub admin: bool,
+    pub locked: bool,
+    /// the newest sign-in's last activity; None when it has no sign-ins left
+    pub last_seen: Option<i64>,
+    pub devices: i64,
+    pub synced: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminAction {
+    /// lock, unlock, sign_out or delete
+    pub action: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-account-admin-users"
+description = "Enables the account_admin_users command without any pre-configured scope."
+commands.allow = ["account_admin_users"]
+
+[[permission]]
+identifier = "deny-account-admin-users"
+description = "Denies the account_admin_users command without any pre-configured scope."
+commands.deny = ["account_admin_users"]

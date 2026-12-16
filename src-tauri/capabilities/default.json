@@ -86,6 +86,8 @@
     "allow-account-sessions",
     "allow-account-revoke",
     "allow-account-revoke-others",
+    "allow-account-admin-users",
+    "allow-account-admin-act",
     "allow-account-change-password",
     "allow-account-new-recovery",
     "allow-account-delete",

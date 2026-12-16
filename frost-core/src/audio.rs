@@ -73,7 +73,7 @@ pub fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn mime_for(ext: &str) -> &'static str {
+pub(crate) fn mime_for(ext: &str) -> &'static str {
     match ext {
         "m4a" | "mp4" | "aac" => "audio/mp4",
         "webm" | "opus" => "audio/webm",
@@ -126,8 +126,19 @@ const ASSET: &str = "yt-dlp_macos";
 const ASSET: &str = "yt-dlp_linux";
 const RELEASES: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
 
-/// yt-dlp has no Android or iPhone build, so phones never download it and say so instead.
+/// yt-dlp has no Android or iPhone build: phones never download it and use rustypipe instead.
 const ON_PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+#[cfg(feature = "native-youtube")]
+use crate::phone_yt as native;
+#[cfg(not(feature = "native-youtube"))]
+mod native {
+    pub fn stream(_: &str) -> anyhow::Result<super::Stream> {
+        Err(anyhow::anyhow!(super::PHONE_NO_ENGINE))
+    }
+    pub fn search(_: &str, _: usize) -> anyhow::Result<Vec<crate::model::Track>> {
+        Err(anyhow::anyhow!(super::PHONE_NO_ENGINE))
+    }
+}
 const PHONE_NO_ENGINE: &str =
     "YouTube songs can't play on phones yet; your own files and downloads still play";
 
@@ -484,7 +495,7 @@ impl Resolver {
     }
 
     pub fn available(&self) -> bool {
-        self.current().is_some() || self.provisioning.load(Ordering::SeqCst)
+        ON_PHONE || self.current().is_some() || self.provisioning.load(Ordering::SeqCst)
     }
 
     fn current(&self) -> Option<PathBuf> {
@@ -497,7 +508,9 @@ impl Resolver {
     /// `ready`, `provisioning` or `missing`, plus the last setup error for the UI.
     pub fn status(&self) -> (&'static str, Option<String>) {
         let problem = self.problem.lock().ok().and_then(|p| p.clone());
-        if self.provisioning.load(Ordering::SeqCst) {
+        if ON_PHONE && cfg!(feature = "native-youtube") {
+            ("ready", None)
+        } else if self.provisioning.load(Ordering::SeqCst) {
             ("provisioning", None)
         } else if self.current().is_some() {
             ("ready", None)
@@ -530,8 +543,10 @@ impl Resolver {
         if ON_PHONE {
             // test build 1 downloaded the Linux copy, which a phone can't run: drop it
             let _ = std::fs::remove_dir_all(private_dir(&data_dir));
-            if let Ok(mut p) = self.problem.lock() {
-                *p = Some(PHONE_NO_ENGINE.into());
+            if !cfg!(feature = "native-youtube") {
+                if let Ok(mut p) = self.problem.lock() {
+                    *p = Some(PHONE_NO_ENGINE.into());
+                }
             }
             return;
         }
@@ -603,6 +618,14 @@ impl Resolver {
             return Err(anyhow!("yt-dlp search is cooling down"));
         }
         let target = format!("ytsearch{}:{}", limit.clamp(1, 50), q);
+        if ON_PHONE {
+            let out = native::search(q, limit.clamp(1, 50));
+            match &out {
+                Ok(_) => self.breakers.succeeded(SEARCH_BREAKER),
+                Err(_) => self.breakers.failed(SEARCH_BREAKER),
+            }
+            return out;
+        }
         let out = self.run([
             "--flat-playlist",
             "--no-warnings",
@@ -664,6 +687,21 @@ impl Resolver {
             if let Some(s) = self.known(vid) {
                 return Ok(s);
             }
+        }
+        if ON_PHONE {
+            if !self.breakers.ready(BREAKER) {
+                return Err(anyhow!("resolver is cooling down"));
+            }
+            let stream = native::stream(vid).inspect_err(|e| {
+                if unplayable(&e.to_string()) {
+                    self.bury(vid);
+                } else {
+                    self.breakers.failed(BREAKER);
+                }
+            })?;
+            self.breakers.succeeded(BREAKER);
+            self.keep(vid, &stream);
+            return Ok(stream);
         }
         self.wait_bin()?;
         if !self.breakers.ready(BREAKER) {

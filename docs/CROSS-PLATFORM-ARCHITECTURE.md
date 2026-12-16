@@ -40,6 +40,9 @@ the DSP and the analyser.
   live visualizers cannot use the same pipeline**. Options: platform equalizers (Android `Equalizer`/`DynamicsProcessing`,
   iOS `AVAudioUnitEQ` via AVAudioEngine) and a visualizer fed by native FFT data (Android `Visualizer` needs the
   RECORD_AUDIO permission; iOS needs an AVAudioEngine tap). Both are real work, not a port.
+- **Update:** phones now search and resolve YouTube on the device with the `rustypipe` crate (feature
+  `native-youtube` in frost-core, turned on for Android and iOS by src-tauri), the same thing yt-dlp does on
+  a computer, so nothing runs on a server. Not yet tried on a real phone. The note below is the original reason.
 - **The streaming catalogue (YouTube via yt-dlp) does not work on phones as built.** iOS forbids launching
   bundled executables. On Android the desktop yt-dlp builds (PyInstaller, glibc) do not run on Android's libc;
   it would need an Android-built Python runtime. Running yt-dlp on a Frost server for phones would make Frost an

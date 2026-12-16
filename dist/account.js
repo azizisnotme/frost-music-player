@@ -30,10 +30,11 @@ function acctPassError(p, name, confirm) {
 function acct() { if (!S.acct) S.acct = { stage: '', status: null, sessions: null, code: '', err: '', busy: false, checked: false }; return S.acct; }
 async function acctRefresh() {
   const A = acct();
-  A.status = await invoke('account_status').catch(e => ({ server: '', username: null, offline: false, error: String(e) }));
+  A.status = await invoke('account_status').catch(e => ({ username: null, offline: false, error: String(e) }));
   if (A.status.username) {
     if (!['code'].includes(A.stage)) A.stage = 'home';
     A.sessions = await invoke('account_sessions').catch(() => null);
+    A.users = A.status.admin ? await invoke('account_admin_users').catch(() => null) : null;
     S.sync = await invoke('sync_status').catch(() => null);
   } else if (!['create', 'login', 'recover', 'code'].includes(A.stage)) A.stage = 'welcome';
   acctBadge();
@@ -54,7 +55,6 @@ VIEWS.account = () => {
   const err = A.err ? `<div class="note err" role="alert">${esc(A.err)}</div>` : '';
   const pw = (name, label, auto) => `<label class="acct-f"><span>${label}</span><div class="acct-pw"><input class="field" type="password" name="${name}" autocomplete="${auto}" maxlength="256" spellcheck="false"><button type="button" class="ib sm" data-peek title="Show" aria-label="Show password" data-icon="eye"></button></div></label>`;
   const user = auto => `<label class="acct-f"><span>Username</span><input class="field" name="username" autocomplete="${auto}" maxlength="64" spellcheck="false" autocapitalize="off"></label>`;
-  const serverRow = `<div class="acct-server"><span class="muted">Account server</span> <b>${st.server ? esc(st.server.replace(/^https?:\/\//, '')) : 'not set'}</b> <button class="btn sm" data-server>${st.server ? 'Change' : 'Set'}</button></div>`;
   const shell = (body, wide = false) => page(`<div class="acct ${wide ? 'wide' : ''}">${body}</div>`);
   let p;
   switch (A.stage) {
@@ -64,12 +64,12 @@ VIEWS.account = () => {
         <p class="lead">A Frost account needs only a username and a password: no email, no phone number, no other account.</p>
         <ul class="acct-points">
           <li>${icon('music')}<span>Your music files stay on your devices. Nothing is uploaded.</span></li>
-          <li>${icon('cloud')}<span>Syncing playlists, likes and settings is optional, and comes in a later update.</span></li>
-          <li>${icon('user')}<span>Nobody else can see your username, library or playlists.</span></li>
+          <li>${icon('cloud')}<span>Syncing playlists, likes and settings is optional: you turn it on yourself.</span></li>
+          <li>${icon('user')}<span>Nobody can see your password, library or playlists. The server's admin sees only your username and when you were last active.</span></li>
         </ul>
         ${st.error ? `<div class="note err">${esc(st.error)}</div>` : ''}
-        ${st.server ? `<div class="acct-acts"><button class="btn primary lg" data-stage="create">Create account</button><button class="btn lg" data-stage="login">Sign in</button></div>` : `<div class="note">Set the address of a Frost account server to create an account or sign in.</div>`}
-        ${serverRow}
+        <div class="acct-acts"><button class="btn primary lg" data-stage="create">Do you want to create an account?</button></div>
+        <p class="acct-fine">Already have one? <button class="linkish" data-stage="login">Sign in</button></p>
         <p class="acct-fine">Frost works fully without an account.</p></div>`);
       break;
     case 'create':
@@ -106,7 +106,7 @@ VIEWS.account = () => {
     default: {
       const sess = A.sessions;
       const rows = !sess ? `<div class="note">${st.offline ? 'The account server can\'t be reached right now.' : 'Loading…'}</div>` : sess.map(x => `<div class="acct-dev ${x.current ? 'cur' : ''}"><i>${icon(/iphone|android/i.test(x.device) ? 'phone' : 'laptop')}</i><div><b>${esc(x.device)}</b>${x.current ? '<span class="tag">This device</span>' : ''}<small>Signed in ${day(x.created)} · active ${ago(x.last_seen)}</small></div>${x.current ? '' : `<button class="btn sm" data-revoke="${x.id}">Sign out</button>`}</div>`).join('');
-      p = shell(`<div class="acct-head glass"><div class="acct-avatar">${esc((st.username || '?')[0].toUpperCase())}</div><div><h1>${esc(st.username || '')}</h1><p class="muted">${st.offline ? 'Signed in · offline' : 'Signed in'} · ${esc(st.server.replace(/^https?:\/\//, ''))}</p></div><button class="btn" data-logout>Sign out</button></div>
+      p = shell(`<div class="acct-head glass"><div class="acct-avatar">${esc((st.username || '?')[0].toUpperCase())}</div><div><h1>${esc(st.username || '')}</h1><p class="muted">${st.offline ? 'Signed in · offline' : 'Signed in'}</p></div><button class="btn" data-logout>Sign out</button></div>
         ${err}
         <div class="glass set-group acct-sync"><h3>Sync</h3>${syncCard()}</div>
         <div class="glass set-group"><h3>Signed-in devices</h3><div class="acct-devs">${rows}</div>
@@ -114,6 +114,7 @@ VIEWS.account = () => {
         <div class="glass set-group"><h3>Security</h3>
           <div class="set"><div class="lbl"><b>Password</b><small>Changing it signs out your other devices.</small></div><button class="btn sm" data-chpw>Change password</button></div>
           <div class="set"><div class="lbl"><b>Recovery code</b><small>Make a new one if you lost it or think someone saw it. The old code stops working.</small></div><button class="btn sm" data-newcode>New recovery code</button></div></div>
+        ${st.admin ? adminCard(A.users) : ''}
         <div class="glass set-group acct-danger"><h3>Delete account</h3>
           <div class="set"><div class="lbl"><b>Delete your Frost account</b><small>Removes the account and signs out every device. Your music, playlists and settings on this computer are not touched. The username becomes free for anyone to take.</small></div><button class="btn sm danger" data-delete>Delete account</button></div></div>`, true);
     }
@@ -121,6 +122,14 @@ VIEWS.account = () => {
   wireAccount(p);
   return p;
 };
+
+// names, dates and counts only: the server never sends an admin anyone's password or synced data
+function adminCard(users) {
+  if (!users) return `<div class="glass set-group"><h3>Admin</h3><div class="note">Couldn't load the accounts.</div></div>`;
+  const act = (u, a, label, cls = '') => `<button class="btn sm ${cls}" data-admin="${a}" data-user="${esc(u.username)}">${label}</button>`;
+  const rows = users.map(u => `<div class="acct-dev"><i>${icon('user')}</i><div><b>${esc(u.username)}</b>${u.admin ? '<span class="tag">Admin</span>' : ''}${u.locked ? '<span class="tag">Locked</span>' : ''}<small>Joined ${day(u.created)} · ${u.last_seen ? `active ${ago(u.last_seen)}` : 'no sign-ins'} · ${u.devices} device${u.devices === 1 ? '' : 's'} · ${u.synced} synced item${u.synced === 1 ? '' : 's'}</small></div>${u.admin ? '' : act(u, u.locked ? 'unlock' : 'lock', u.locked ? 'Unlock' : 'Lock') + (u.devices ? act(u, 'sign_out', 'Sign out') : '') + act(u, 'delete', 'Delete', 'danger')}</div>`).join('');
+  return `<div class="glass set-group"><h3>Admin · ${users.length} account${users.length === 1 ? '' : 's'}</h3><div class="acct-devs">${rows}</div></div>`;
+}
 
 function formVals(f) { return Object.fromEntries([...new FormData(f)].map(([k, v]) => [k, String(v)])); }
 
@@ -151,13 +160,6 @@ function wireAccount(p) {
   hydrate(p);
   $$('[data-stage]', p).forEach(b => b.onclick = () => { A.stage = b.dataset.stage; A.err = ''; rerender(); });
   $$('[data-peek]', p).forEach(b => b.onclick = () => { const i = b.previousElementSibling; i.type = i.type === 'password' ? 'text' : 'password'; b.title = i.type === 'password' ? 'Show' : 'Hide'; });
-  const sv = $('[data-server]', p);
-  if (sv) sv.onclick = async () => {
-    const url = await askText('Account server', 'The address of the Frost account server, starting with https://', A.status.server || 'https://', 'Save');
-    if (url == null) return;
-    try { await invoke('account_set_server', { url }); A.err = ''; } catch (e) { toast(String(e), true); }
-    await acctRefresh(); acctRedraw();
-  };
 
   const f = $('form[data-form]', p);
   if (f) {
@@ -232,6 +234,16 @@ function wireAccount(p) {
     if (!pass) return;
     acctRun(async () => { A.code = await invoke('account_new_recovery', { password: pass }); A.checked = false; A.stage = 'code'; });
   };
+  const adminAsk = {
+    lock: ['Lock this account?', 'It is signed out everywhere and can\'t sign in until you unlock it.', 'Lock', false],
+    sign_out: ['Sign this account out everywhere?', 'Every device it\'s signed in on will need to sign in again.', 'Sign out', false],
+    delete: ['Delete this account?', 'The account and everything it synced are deleted for good, and the username becomes free. It can\'t be undone.', 'Delete', true],
+  };
+  $$('[data-admin]', p).forEach(b => b.onclick = async () => {
+    const a = b.dataset.admin, q = adminAsk[a];
+    if (q && !await confirmBox(`${q[0].replace('this account', b.dataset.user)}`, q[1], q[2], q[3])) return;
+    acctRun(async () => { await invoke('account_admin_act', { username: b.dataset.user, action: a }); await acctRefresh(); toast('Done'); });
+  });
   const dl = $('[data-delete]', p);
   if (dl) dl.onclick = async () => {
     const pass = await askPassword('Delete your Frost account?', `This permanently deletes the account <b>${esc(A.status.username)}</b> on the account server and signs out every device. It can't be undone, and the username becomes free for anyone. Your music, playlists and settings on this computer stay as they are.`, 'Delete account', true,

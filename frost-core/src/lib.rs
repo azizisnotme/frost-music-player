@@ -13,6 +13,8 @@ pub mod lyrics;
 pub mod matching;
 pub mod model;
 pub mod offline;
+#[cfg(feature = "native-youtube")]
+pub mod phone_yt;
 pub mod playlist;
 pub mod search;
 pub mod spotify;

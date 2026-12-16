@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-account-admin-act"
+description = "Enables the account_admin_act command without any pre-configured scope."
+commands.allow = ["account_admin_act"]
+
+[[permission]]
+identifier = "deny-account-admin-act"
+description = "Denies the account_admin_act command without any pre-configured scope."
+commands.deny = ["account_admin_act"]

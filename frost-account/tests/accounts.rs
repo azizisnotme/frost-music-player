@@ -718,7 +718,7 @@ async fn an_existing_accounts_database_is_upgraded_in_place() {
     let v: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 2);
+    assert_eq!(v, 3);
     let cols: Vec<String> = db
         .prepare("SELECT name FROM pragma_table_info('users')")
         .unwrap()
@@ -726,7 +726,9 @@ async fn an_existing_accounts_database_is_upgraded_in_place() {
         .unwrap()
         .map(Result::unwrap)
         .collect();
-    assert!(cols.contains(&"rev".to_string()));
+    for c in ["rev", "admin", "locked"] {
+        assert!(cols.contains(&c.to_string()), "{c}");
+    }
     // the account and its session are still there
     let kept: (String, i64, i64) = db
         .query_row(
@@ -739,4 +741,66 @@ async fn an_existing_accounts_database_is_upgraded_in_place() {
     // opening again is a no-op
     drop(db);
     App::open(cfg).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn admins_manage_accounts_but_never_see_secrets() {
+    let s = start(roomy()).await;
+    let c = &s.client;
+    let boss = c.register("boss", PW, "x").await.unwrap();
+    let joe = c.register("joe", PW, "x").await.unwrap();
+    // nobody is an admin until the owner says so on the command line
+    assert!(!c.me(&boss.token).await.unwrap().admin);
+    assert_eq!(code(c.admin_users(&boss.token).await), "forbidden");
+    assert_eq!(
+        code(c.admin_act(&joe.token, "boss", "delete").await),
+        "forbidden"
+    );
+    assert!(s.app.set_admin("nobody", true).is_err());
+    s.app.set_admin("Boss", true).unwrap();
+    assert!(c.me(&boss.token).await.unwrap().admin);
+
+    let list = c.admin_users(&boss.token).await.unwrap();
+    assert_eq!(list.len(), 2);
+    let j = list.iter().find(|u| u.username == "joe").unwrap();
+    assert_eq!((j.devices, j.locked, j.admin), (1, false, false));
+    let raw = serde_json::to_string(&list).unwrap();
+    assert!(!raw.contains("argon2") && !raw.contains("fst_"));
+
+    // lock: signs joe out everywhere and refuses sign-in, even with the right password
+    c.admin_act(&boss.token, "joe", "lock").await.unwrap();
+    assert_eq!(code(c.me(&joe.token).await), "unauthorized");
+    assert_eq!(code(c.login("joe", PW, "x").await), "forbidden");
+    assert_eq!(
+        code(c.login("joe", "wrong password!", "x").await),
+        "credentials"
+    );
+    c.admin_act(&boss.token, "joe", "unlock").await.unwrap();
+    let joe2 = c.login("joe", PW, "y").await.unwrap();
+    c.admin_act(&boss.token, "joe", "sign_out").await.unwrap();
+    assert_eq!(code(c.me(&joe2.token).await), "unauthorized");
+
+    // admins are off limits, unknown names and actions are refused
+    assert_eq!(
+        code(c.admin_act(&boss.token, "boss", "delete").await),
+        "forbidden"
+    );
+    assert_eq!(
+        code(c.admin_act(&boss.token, "ghost", "lock").await),
+        "not_found"
+    );
+    assert_eq!(
+        code(c.admin_act(&boss.token, "joe", "explode").await),
+        "invalid"
+    );
+    assert_eq!(
+        code(c.admin_act(&boss.token, "../x", "lock").await),
+        "invalid"
+    );
+
+    c.admin_act(&boss.token, "joe", "delete").await.unwrap();
+    assert!(s.app.stored("joe").is_none());
+    assert_eq!(c.admin_users(&boss.token).await.unwrap().len(), 1);
+    s.app.set_admin("boss", false).unwrap();
+    assert_eq!(code(c.admin_users(&boss.token).await), "forbidden");
 }

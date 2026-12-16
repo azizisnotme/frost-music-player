@@ -10,7 +10,9 @@
 //!   racing for one name can't both win;
 //! - login answers the same for "no such user" and "wrong password" and does the same work for both;
 //! - attempts are rate limited per address and per username;
-//! - nothing that carries a secret (bodies, headers) is ever logged.
+//! - nothing that carries a secret (bodies, headers) is ever logged;
+//! - admin is a flag only the server's owner can set, from the command line (`--make-admin`); no
+//!   request can grant it. Admins see usernames, dates and counts, never passwords or synced data.
 
 use crate::*;
 use argon2::password_hash::{
@@ -34,7 +36,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Debug, Clone)]
 pub struct Config {
     pub db: PathBuf,
-    /// read the client address from X-Forwarded-For (only behind a proxy that sets it)
+    /// read the client address from CF-Connecting-IP / X-Forwarded-For (only behind a proxy that sets it)
     pub trust_proxy: bool,
     /// a session not used for this long ends
     pub idle_secs: i64,
@@ -239,6 +241,20 @@ impl App {
             recovery_code: recovery,
         })
     }
+    /// Makes `username` an admin or takes it away. Only the command line calls this: no request can.
+    pub fn set_admin(&self, username: &str, admin: bool) -> Result<(), String> {
+        let n = self
+            .db()
+            .execute(
+                "UPDATE users SET admin = ?1 WHERE username_key = ?2",
+                params![admin, username_key(username)],
+            )
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err(format!("There's no account named {username}."));
+        }
+        Ok(())
+    }
     /// Test helper: moves every session's clock back, as if `secs` had passed.
     #[doc(hidden)]
     pub fn age_sessions(&self, secs: i64) {
@@ -321,6 +337,16 @@ fn migrate(db: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if v < 3 {
+        // admin: may manage other accounts; locked: can't sign in, sessions are refused
+        db.execute_batch(
+            "BEGIN;
+             ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE users ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;
+             PRAGMA user_version = 3;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -332,6 +358,7 @@ pub enum Fail {
     Taken,
     Credentials(&'static str),
     Unauthorized,
+    Forbidden(&'static str),
     NotFound,
     Limited(i64),
     Internal(&'static str),
@@ -362,6 +389,7 @@ impl IntoResponse for Fail {
                 "unauthorized",
                 "You're signed out. Sign in again.".into(),
             ),
+            Fail::Forbidden(m) => (StatusCode::FORBIDDEN, "forbidden", m.into()),
             Fail::NotFound => (StatusCode::NOT_FOUND, "not_found", "Not found.".into()),
             Fail::Limited(s) => (
                 StatusCode::TOO_MANY_REQUESTS,
@@ -396,16 +424,25 @@ impl IntoResponse for Fail {
 
 fn client_ip(app: &App, headers: &HeaderMap, addr: SocketAddr) -> IpAddr {
     if app.cfg.trust_proxy {
-        if let Some(ip) = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(',').next())
-            .and_then(|v| v.trim().parse().ok())
-        {
+        if let Some(ip) = forwarded_ip(headers) {
             return ip;
         }
     }
     addr.ip()
+}
+
+/// The caller's address as the proxy saw it. Cloudflare's CF-Connecting-IP is always set by Cloudflare
+/// itself; otherwise the LAST X-Forwarded-For entry, the one our proxy added. Earlier entries come from
+/// the caller and could be made up to dodge the rate limits.
+fn forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    header("cf-connecting-ip")
+        .and_then(|v| v.trim().parse().ok())
+        .or_else(|| {
+            header("x-forwarded-for")
+                .and_then(|v| v.rsplit(',').next())
+                .and_then(|v| v.trim().parse().ok())
+        })
 }
 fn device_of(d: &str) -> Result<String, Fail> {
     let d: String = d
@@ -429,6 +466,7 @@ pub struct Auth {
     user: i64,
     session: i64,
     username: String,
+    admin: bool,
 }
 impl FromRequestParts<Arc<App>> for Auth {
     type Rejection = Fail;
@@ -442,17 +480,18 @@ impl FromRequestParts<Arc<App>> for Auth {
             .ok_or(Fail::Unauthorized)?;
         let t = now();
         let db = app.db();
-        let row: Option<(i64, i64, String, i64, i64, i64)> = db
+        type Row = (i64, i64, String, i64, i64, i64, bool, bool);
+        let row: Option<Row> = db
             .query_row(
-                "SELECT s.id, s.user_id, u.username, s.created, s.last_seen, s.expires FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1",
+                "SELECT s.id, s.user_id, u.username, s.created, s.last_seen, s.expires, u.admin, u.locked FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1",
                 [token_hash(token)],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
             )
             .optional()
             .map_err(Fail::db)?;
-        let (session, user, username, created, last_seen, expires) =
+        let (session, user, username, created, last_seen, expires, admin, locked) =
             row.ok_or(Fail::Unauthorized)?;
-        if expires <= t {
+        if expires <= t || locked {
             let _ = db.execute("DELETE FROM sessions WHERE id = ?1", [session]);
             return Err(Fail::Unauthorized);
         }
@@ -469,6 +508,7 @@ impl FromRequestParts<Arc<App>> for Auth {
             user,
             session,
             username,
+            admin,
         })
     }
 }
@@ -543,12 +583,12 @@ async fn login(
     let l = &app.cfg.limits;
     app.hit(format!("login:{ip}"), l.login_per_ip_15m, 900)?;
     app.full(&ukey, l.login_fail_per_user_15m, 900)?;
-    let row: Option<(i64, String, String)> = app
+    let row: Option<(i64, String, String, bool)> = app
         .db()
         .query_row(
-            "SELECT id, username, pw_hash FROM users WHERE username_key = ?1",
+            "SELECT id, username, pw_hash, locked FROM users WHERE username_key = ?1",
             [&key],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()
         .map_err(Fail::db)?;
@@ -556,7 +596,8 @@ async fn login(
         .verify(c.password, row.as_ref().map(|r| r.2.clone()))
         .await?;
     match row {
-        Some((id, name, _)) if ok => Ok(Json(app.new_session(id, &name, &device, None)?)),
+        Some((_, _, _, true)) if ok => Err(Fail::Forbidden(LOCKED)),
+        Some((id, name, _, _)) if ok => Ok(Json(app.new_session(id, &name, &device, None)?)),
         _ => {
             let _ = app.hit(ukey, l.login_fail_per_user_15m, 900);
             Err(Fail::Credentials(WRONG_LOGIN))
@@ -581,6 +622,7 @@ async fn me(State(app): State<Arc<App>>, a: Auth) -> Result<Json<Me>, Fail> {
     Ok(Json(Me {
         username: a.username,
         created,
+        admin: a.admin,
     }))
 }
 
@@ -710,18 +752,21 @@ async fn recover(
     app.hit(format!("recover:{ip}"), l.recover_per_ip_hour, 3600)?;
     let ukey = format!("recoverfail:{key}");
     app.full(&ukey, l.recover_fail_per_user_hour, 3600)?;
-    let row: Option<(i64, String, String)> = app
+    let row: Option<(i64, String, String, bool)> = app
         .db()
         .query_row(
-            "SELECT id, username, recovery_hash FROM users WHERE username_key = ?1",
+            "SELECT id, username, recovery_hash, locked FROM users WHERE username_key = ?1",
             [&key],
-            |rw| Ok((rw.get(0)?, rw.get(1)?, rw.get(2)?)),
+            |rw| Ok((rw.get(0)?, rw.get(1)?, rw.get(2)?, rw.get(3)?)),
         )
         .optional()
         .map_err(Fail::db)?;
     let code = normalize_recovery(&r.recovery_code);
     let ok = code.len() == 25 && app.verify(code, row.as_ref().map(|x| x.2.clone())).await?;
-    let Some((id, name, _)) = row.filter(|_| ok) else {
+    if ok && row.as_ref().is_some_and(|x| x.3) {
+        return Err(Fail::Forbidden(LOCKED));
+    }
+    let Some((id, name, _, _)) = row.filter(|_| ok) else {
         let _ = app.hit(ukey, l.recover_fail_per_user_hour, 3600);
         return Err(Fail::Credentials(
             "That username and recovery code don't match.",
@@ -755,6 +800,85 @@ async fn delete_account(
     app.db()
         .execute("DELETE FROM users WHERE id = ?1", [a.user])
         .map_err(Fail::db)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ------------------------------------------------------------------ admin
+
+const LOCKED: &str = "This account is locked. Ask the server's owner to unlock it.";
+
+/// Every account: names, dates and counts only. Never a password hash, a session token or synced data.
+async fn admin_users(State(app): State<Arc<App>>, a: Auth) -> Result<Json<Vec<AdminUser>>, Fail> {
+    if !a.admin {
+        return Err(Fail::Forbidden(NOT_ADMIN));
+    }
+    let t = now();
+    let db = app.db();
+    let mut st = db
+        .prepare(
+            "SELECT u.username, u.created, u.admin, u.locked,
+                    (SELECT MAX(last_seen) FROM sessions WHERE user_id = u.id),
+                    (SELECT COUNT(*) FROM sessions WHERE user_id = u.id AND expires > ?1),
+                    (SELECT COUNT(*) FROM records WHERE user_id = u.id AND data IS NOT NULL)
+             FROM users u ORDER BY u.created DESC",
+        )
+        .map_err(Fail::db)?;
+    let users = st
+        .query_map([t], |r| {
+            Ok(AdminUser {
+                username: r.get(0)?,
+                created: r.get(1)?,
+                admin: r.get(2)?,
+                locked: r.get(3)?,
+                last_seen: r.get(4)?,
+                devices: r.get(5)?,
+                synced: r.get(6)?,
+            })
+        })
+        .map_err(Fail::db)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(Fail::db)?;
+    Ok(Json(users))
+}
+
+const NOT_ADMIN: &str = "Only an admin can do that.";
+
+/// Lock, unlock, sign out everywhere, or delete another account. Admins can't act on admins
+/// (themselves included), so no admin can be locked out by another.
+async fn admin_act(
+    State(app): State<Arc<App>>,
+    a: Auth,
+    Path(username): Path<String>,
+    Json(r): Json<AdminAction>,
+) -> Result<StatusCode, Fail> {
+    if !a.admin {
+        return Err(Fail::Forbidden(NOT_ADMIN));
+    }
+    let db = app.db();
+    let target: Option<(i64, bool)> = db
+        .query_row(
+            "SELECT id, admin FROM users WHERE username_key = ?1",
+            [username_key(&username)],
+            |x| Ok((x.get(0)?, x.get(1)?)),
+        )
+        .optional()
+        .map_err(Fail::db)?;
+    let (id, admin) = target.ok_or(Fail::NotFound)?;
+    if admin {
+        return Err(Fail::Forbidden("Admin accounts can't be changed here."));
+    }
+    let sql = match r.action.as_str() {
+        "lock" => "UPDATE users SET locked = 1 WHERE id = ?1",
+        "unlock" => "UPDATE users SET locked = 0 WHERE id = ?1",
+        "sign_out" => "DELETE FROM sessions WHERE user_id = ?1",
+        "delete" => "DELETE FROM users WHERE id = ?1",
+        _ => return Err(Fail::Invalid("Unknown action.".into())),
+    };
+    db.execute(sql, [id]).map_err(Fail::db)?;
+    if r.action == "lock" {
+        db.execute("DELETE FROM sessions WHERE user_id = ?1", [id])
+            .map_err(Fail::db)?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -930,6 +1054,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/recovery-code", post(new_recovery))
         .route("/v1/recover", post(recover))
         .route("/v1/account", delete(delete_account))
+        .route("/v1/admin/users", get(admin_users))
+        .route("/v1/admin/users/{username}", post(admin_act))
         .route(
             "/v1/sync",
             get(pull)
@@ -982,5 +1108,37 @@ mod tests {
         assert_ne!(c, new_recovery_code().unwrap());
         assert_eq!(token_hash("x").len(), 64);
         assert_eq!(b64url(&[0xfb, 0xff]), "-_8");
+    }
+}
+
+#[cfg(test)]
+mod forwarded_tests {
+    use super::forwarded_ip;
+    use axum::http::HeaderMap;
+
+    fn h(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut m = HeaderMap::new();
+        for (k, v) in pairs {
+            m.insert(*k, v.parse().unwrap());
+        }
+        m
+    }
+
+    #[test]
+    fn a_made_up_forwarded_address_is_ignored() {
+        // the caller sent "1.2.3.4"; the proxy appended the real address
+        let got = forwarded_ip(&h(&[("x-forwarded-for", "1.2.3.4, 203.0.113.9")]));
+        assert_eq!(got, Some("203.0.113.9".parse().unwrap()));
+    }
+
+    #[test]
+    fn cloudflare_address_wins() {
+        let got = forwarded_ip(&h(&[
+            ("x-forwarded-for", "1.2.3.4, 198.51.100.7"),
+            ("cf-connecting-ip", "198.51.100.7"),
+        ]));
+        assert_eq!(got, Some("198.51.100.7".parse().unwrap()));
+        assert_eq!(forwarded_ip(&h(&[("x-forwarded-for", "junk")])), None);
+        assert_eq!(forwarded_ip(&HeaderMap::new()), None);
     }
 }

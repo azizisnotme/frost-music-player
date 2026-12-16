@@ -1546,8 +1546,6 @@ canvas.viz.preview.tall { height: 280px; }
 .acct-points svg { width: 18px; height: 18px; flex: none; color: var(--accent); margin-top: 1px; }
 .acct-acts { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin: 6px 0 14px; }
 .acct .btn.lg { height: 42px; padding: 0 22px; font-size: 14px; border-radius: 13px; }
-.acct-server { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 12.5px; flex-wrap: wrap; margin-top: 6px; }
-.acct-server b { font-weight: 600; word-break: break-all; }
 .acct-fine { color: var(--faint); font-size: 12px; margin: 14px 0 0; text-align: center; }
 .acct-card { position: relative; padding: 30px 30px 24px; border-radius: var(--r-lg); display: flex; flex-direction: column; gap: 12px; }
 .acct-card h2 { font: 700 22px var(--font-display); margin: 0; display: flex; align-items: center; gap: 10px; }

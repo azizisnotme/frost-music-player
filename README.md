@@ -96,7 +96,7 @@ Early builds that prove Frost builds and installs on phones. They are the deskto
 | Install | Open the APK on the phone and allow *Install unknown apps* ([docs/ANDROID-TEST-BUILD.md](docs/ANDROID-TEST-BUILD.md)) | Sign and install from Windows with your own Apple ID through Sideloadly; it stops opening after 7 days with a free Apple ID ([docs/IOS-TEST-BUILD.md](docs/IOS-TEST-BUILD.md)) |
 | Updating | Uninstall the old test build first (each build has a new throwaway key) | Install the new IPA the same way |
 
-What doesn't work on phones yet: the layout is the desktop one; music may stop when the screen is off or the app is in the background, with no lock-screen or notification controls; YouTube songs can't play (yt-dlp has no phone version; the app says so instead of downloading it); Add folder says to use Add files instead; on Android, sign-in isn't kept after closing the app. In-app updates, the floating player and the window buttons are desktop only.
+What doesn't work on phones yet: the layout is the desktop one; music may stop when the screen is off or the app is in the background, with no lock-screen or notification controls; YouTube search and playback use a built-in client (rustypipe) because yt-dlp has no phone version, and that path hasn't been tried on a real phone yet; Add folder says to use Add files instead; on Android, sign-in isn't kept after closing the app. In-app updates, the floating player and the window buttons are desktop only.
 
 ## Commands the UI calls
 

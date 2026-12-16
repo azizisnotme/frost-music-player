@@ -250,6 +250,26 @@ impl Client {
             .await
     }
 
+    pub async fn admin_users(&self, token: &str) -> Result<Vec<AdminUser>, Error> {
+        self.some(Method::GET, "/v1/admin/users", Some(token), None)
+            .await
+    }
+    /// `action`: lock, unlock, sign_out or delete.
+    pub async fn admin_act(&self, token: &str, username: &str, action: &str) -> Result<(), Error> {
+        let body = serde_json::to_value(AdminAction {
+            action: action.into(),
+        })
+        .unwrap_or_default();
+        // usernames are only letters, digits, _ . and -, so they go in the path as they are
+        check_username(username).map_err(|m| Error::Api {
+            status: 400,
+            error: "invalid".into(),
+            message: m,
+        })?;
+        let path = format!("/v1/admin/users/{username}");
+        self.none(Method::POST, &path, token, Some(body)).await
+    }
+
     /// Records changed after revision `since` (one page; see `Pull::more`).
     pub async fn pull(&self, token: &str, since: i64) -> Result<crate::sync::Pull, Error> {
         self.some(
