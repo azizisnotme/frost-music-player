@@ -73,7 +73,45 @@ fn entry(base: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(KEYRING_SERVICE, base)
         .map_err(|e| format!("Can't open the system's credential store: {e}"))
 }
+
+/// The app's private data folder, set at startup.
+static DATA_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+pub(crate) fn init(data_dir: &std::path::Path) {
+    let _ = DATA_DIR.set(data_dir.to_path_buf());
+}
+
+/// keyring has no Android store, so Android keeps sign-ins in a file in the app's private folder,
+/// which the app sandbox keeps from every other app. Windows, Mac and iPhone use the system store.
+const IN_FILE: bool = cfg!(target_os = "android");
+const SIGN_IN_FILE: &str = "account-sign-in.json";
+
+fn file_all(dir: &std::path::Path) -> std::collections::BTreeMap<String, Stored> {
+    std::fs::read(dir.join(SIGN_IN_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+fn file_put(dir: &std::path::Path, base: &str, s: Option<Stored>) -> Result<(), String> {
+    let mut all = file_all(dir);
+    match s {
+        Some(s) => all.insert(base.to_string(), s),
+        None => all.remove(base),
+    };
+    let tmp = dir.join(format!("{SIGN_IN_FILE}.tmp"));
+    std::fs::write(&tmp, serde_json::to_vec(&all).map_err(|e| e.to_string())?)
+        .and_then(|_| std::fs::rename(&tmp, dir.join(SIGN_IN_FILE)))
+        .map_err(|e| format!("Can't save the sign-in: {e}"))
+}
+fn data_dir() -> Result<&'static std::path::PathBuf, String> {
+    DATA_DIR
+        .get()
+        .ok_or_else(|| "Frost's data folder isn't ready".to_string())
+}
+
 fn load(base: &str) -> Option<Stored> {
+    if IN_FILE {
+        return file_all(data_dir().ok()?).remove(base);
+    }
     entry(base)
         .ok()?
         .get_password()
@@ -81,16 +119,25 @@ fn load(base: &str) -> Option<Stored> {
         .and_then(|s| serde_json::from_str(&s).ok())
 }
 fn save(base: &str, s: &Session) -> Result<(), String> {
-    let v = serde_json::to_string(&Stored {
+    let st = Stored {
         token: s.token.clone(),
         username: s.username.clone(),
-    })
-    .map_err(|e| e.to_string())?;
+    };
+    if IN_FILE {
+        return file_put(data_dir()?, base, Some(st));
+    }
+    let v = serde_json::to_string(&st).map_err(|e| e.to_string())?;
     entry(base)?
         .set_password(&v)
         .map_err(|e| format!("Can't save the sign-in in the system's credential store: {e}"))
 }
 fn forget(base: &str) {
+    if IN_FILE {
+        if let Ok(d) = data_dir() {
+            let _ = file_put(d, base, None);
+        }
+        return;
+    }
     if let Ok(e) = entry(base) {
         let _ = e.delete_credential();
     }
@@ -283,4 +330,32 @@ pub async fn account_delete(lib: State<'_, Lib>, password: String) -> Result<(),
         .map_err(|e| fail(&base, e))?;
     forget(&base);
     Ok(())
+}
+
+#[cfg(test)]
+mod sign_in_file_tests {
+    use super::*;
+
+    #[test]
+    fn the_file_keeps_one_sign_in_per_server_and_forgets_it() {
+        let dir = std::env::temp_dir().join(format!("frost-signin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = |t: &str| Stored {
+            token: t.into(),
+            username: "joe".into(),
+        };
+        file_put(&dir, "https://a", Some(st("fst_1"))).unwrap();
+        file_put(&dir, "https://b", Some(st("fst_2"))).unwrap();
+        file_put(&dir, "https://a", Some(st("fst_3"))).unwrap();
+        let all = file_all(&dir);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all["https://a"].token, "fst_3");
+        file_put(&dir, "https://a", None).unwrap();
+        assert!(!file_all(&dir).contains_key("https://a"));
+        assert_eq!(file_all(&dir)["https://b"].token, "fst_2");
+        // a damaged file reads as signed out instead of failing
+        std::fs::write(dir.join(SIGN_IN_FILE), b"{not json").unwrap();
+        assert!(file_all(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

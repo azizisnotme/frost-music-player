@@ -47,6 +47,20 @@ jobs:
       - name: Generate the Android project
         run: tauri android init --ci
 
+      - name: Let the player reach Frost's local audio server
+        # release builds block plain http; the player streams from http://127.0.0.1 (Frost's own
+        # server on the phone), so allow cleartext for that address only, nothing else
+        run: |
+          set -e
+          M=src-tauri/gen/android/app/src/main
+          mkdir -p "$M/res/xml"
+          printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' '<network-security-config>' \
+            '  <domain-config cleartextTrafficPermitted="true">' \
+            '    <domain includeSubdomains="false">127.0.0.1</domain>' \
+            '  </domain-config>' '</network-security-config>' > "$M/res/xml/network_security_config.xml"
+          sed -i 's#<application#<application android:networkSecurityConfig="@xml/network_security_config"#' "$M/AndroidManifest.xml"
+          grep -q 'networkSecurityConfig' "$M/AndroidManifest.xml"
+
       - name: Build the APK
         run: tauri android build --apk --target aarch64 --ci
 

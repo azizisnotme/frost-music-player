@@ -1592,6 +1592,7 @@ pub fn run() {
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir());
             std::fs::create_dir_all(&dir).ok();
+            account::init(&dir);
             let cache_path = dir.join("frost-cache.sqlite");
             let engine = Engine::with_options(
                 &cache_path,
