@@ -25,9 +25,10 @@ The IPA is **not signed**: it can't be installed until you sign it as above.
 
 Checked in the iPhone simulator, by the `simulator` job of `ios-ipa.yml` (`tests/ios-selftest.js`): the app
 starts and fills the screen; songs in Frost's Files folder are found and added; play, pause and seek; the next
-song starts by itself, also while another app is in front; search finds songs online.
+song starts by itself, also while another app is in front; search finds songs online; a stream laid out
+like YouTube's plays from Frost's own server, with the right length.
 
-Not checked: a real iPhone or iPad, the lock screen and Control Center, headphones, Bluetooth, AirPlay, calls,
-streaming a song on iOS, and going on by itself after lost signal. There is no equalizer or visualizer on phones. iOS stops
+Not checked: a real iPhone or iPad, the lock screen and Control Center, headphones, Bluetooth, AirPlay, calls, a real YouTube stream on iOS (YouTube turns
+GitHub's test machines away), and going on by itself after lost signal. There is no equalizer or visualizer on phones. iOS stops
 Frost's page while another app is in front, so autoplay may end after the 15 songs it lines up in advance;
 playlists and albums are not affected.

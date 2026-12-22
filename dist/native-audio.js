@@ -44,7 +44,7 @@
       this.dataset = new Proxy({}, { set: (o, k, v) => { o[k] = String(v); return true; } });   // text, as on a real element
       this.error = null; this.seeking = false; this.ended = false;
       this.on = false; this.isPaused = true; this.pos = 0; this.at = now(); this.dur = 0; this.rate = 1; this.vol = 1; this.buffering = false;
-      this.gen = 0; this.startGen = 0; this.key = ''; this.busy = 0; this.sleeping = false; this.draining = false;
+      this.gen = 0; this.startGen = 0; this.key = ''; this.busy = 0; this.sleeping = false; this.draining = false; this.missed = false;
     }
     emit(type, detail) { const e = new Event(type); e.detail = detail; this.dispatchEvent(e); }
 
@@ -109,11 +109,14 @@
       let s;
       try { s = await this.call(cmd, args); } finally { this.busy--; }
       this.apply(s);
+      // an event that came in meanwhile may be newer than this answer ("playing" after "loading"): ask again
+      if (this.missed && !this.busy) { this.missed = false; this.sync(); }
     }
     setPos(p) { this.pos = p; this.at = this.now(); }
     flip(paused) { if (paused === this.isPaused) return; this.isPaused = paused; this.emit(paused ? 'pause' : 'play'); }
     /** slept: the page wasn't running, so an ended queue is old news and nothing should start by itself. */
     apply(s, slept = false) {
+      if (s && this.busy) this.missed = true;
       if (!s || this.busy) return;
       const k = parseKey(s.key);
       if (s.active && k && k.gen >= this.startGen && this.on) {

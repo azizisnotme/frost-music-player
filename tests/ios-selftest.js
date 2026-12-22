@@ -42,7 +42,7 @@
     await say('stream-plays', ok, brief(s));
     await say('stream-length', Math.abs(s.dur - 20) < 1, brief(s));
     await player('seek', { pos: 16 });
-    [ok, s] = await native(x => x.ended, 12000);
+    [ok, s] = await native(x => x.ended || x.key !== '9999:0:1', 12000);   // Frost goes on with its queue
     await say('stream-ends', ok, brief(s));
     // YouTube may refuse GitHub's machines, so this only informs
     const m = await invoke('catalog_resolve', { track: { title: 'Yellow', artist: 'Coldplay', album: '', dur: 267000, isrc: '' } }).catch(e => ({ status: String(e) }));

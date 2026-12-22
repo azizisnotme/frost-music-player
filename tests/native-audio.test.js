@@ -86,6 +86,18 @@ const tickle = () => new Promise(r => setImmediate(r));
   a.apply({ ...r.state, sleepLeft: 0, playing: false, ended: true }); eq(r.log.includes('sleepdone'), true);
   a.apply({ active: false, key: '' }); eq([a.src, a.paused], ['', true]);
 
+  // "playing" arrives before the older answer "loading": the newer one wins, or the progress bar stands still
+  r = rig(); await r.a.start(windowOf([1, 2], 0, 'off', all), make, 0, true);
+  r.state.buffering = false; const native = r.a.call;
+  r.a.call = async (cmd, args) => {
+    if (cmd !== 'play') return native(cmd, args);
+    const old = { ...r.state, buffering: true };
+    r.a.apply({ ...r.state });
+    return old;
+  };
+  await r.a.play(); await new Promise(res => setTimeout(res, 5));
+  eq(r.a.buffering, false); eq(r.sent.at(-1), 'state', 'asks again after an event it had to leave out');
+
   // like a real element's: the queue is only sent again when the ids compare equal as text
   a.dataset.id = 7; eq(a.dataset.id, '7');
 
