@@ -147,7 +147,9 @@
   globalThis.FrostRadio = api;
 
   // ------------------------------------------------------------------ the radio in the app
-  const AHEAD = NATIVE ? 8 : 3;             // songs kept ready after the current one; a phone may stop this page while its screen is off
+  // songs kept ready after the current one. A phone stops this page while its screen is off: Android's player
+  // wakes it for each song, iOS plays what is there
+  const AHEAD = !NATIVE ? 3 : ANDROID ? 8 : 15;
   const PICK_MS = 20000, PASS_MS = 75000, ENSURE_MS = 30000, RETRY_S = [10, 30, 60, 120];
   const R = {
     seed: null,          // { title, artist, dzId, artistId, isrc, year, gain, bpm, rank, dur, genre, sub, vid }

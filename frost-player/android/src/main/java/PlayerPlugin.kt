@@ -24,6 +24,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -148,6 +149,28 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity), Player.Li
         network.unregisterNetworkCallback(back)
     }
 
+    private var page: WebView? = null
+    private val rest = Runnable {
+        if (!inFront()) page?.run {
+            dispatchWindowVisibilityChanged(View.GONE)
+            onPause()
+        }
+    }
+
+    private fun inFront() = (activity as AppCompatActivity).lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+
+    /** Android freezes a page that has been hidden for some minutes, requests and all, and the queue runs dry:
+     *  each new song wakes it for long enough to look up what follows. */
+    private fun wakePage() {
+        main.removeCallbacks(rest)
+        if (inFront()) return
+        page?.run {
+            onResume()
+            dispatchWindowVisibilityChanged(View.VISIBLE)
+        }
+        main.postDelayed(rest, 45_000)
+    }
+
     private var repeat = "off"
     private var speed = 1.0
     private var volume = 1.0
@@ -165,6 +188,7 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity), Player.Li
     /** Keeps the page clear of the status bar, the gesture bar, camera cutouts and the keyboard. The page's own
      *  way to learn those (env(safe-area-inset-*)) reports only cutouts in older WebViews. */
     override fun load(webView: WebView) {
+        page = webView
         val root = activity.findViewById<View>(android.R.id.content)
         paint("#070b18", false)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, all ->
@@ -418,6 +442,7 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity), Player.Li
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         // the same song again (repeat one) counts as a new play
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) lastStarted = ""
+        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) wakePage()
     }
 
     /** "Stop after this song": the player paused itself at the end of it. */
