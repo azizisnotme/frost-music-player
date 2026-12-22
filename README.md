@@ -77,6 +77,7 @@ node dev.mjs build windows        # the MSI, into release/ (signed for the updat
 node dev.mjs build android        # the signed arm64 APK, into release/
 node dev.mjs android run          # debug build on the connected phone or an emulator; also log, shot, stop
 node dev.mjs android js "S.queue" # run code in the page of that debug build
+node dev.mjs server test          # the account server: local tests of both versions; server deploy puts it live
 node dev.mjs version patch        # set the next version everywhere
 node dev.mjs release              # check that this version can be published; --yes publishes it
 ```

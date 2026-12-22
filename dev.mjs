@@ -33,10 +33,10 @@ function ask(cmd, args, o = {}) {
 }
 const must = (cmd, args, o) => ask(cmd, args, o) ?? stop(`${cmd} ${args.join(' ')} failed`);
 /** Runs in the background and prints one line; the output only when it failed. */
-function step(name, cmd, args) {
+function step(name, cmd, args, env) {
   const t = Date.now();
   return new Promise(res => {
-    const p = spawn(cmd, args, { cwd: ROOT, env: process.env });
+    const p = spawn(cmd, args, { cwd: ROOT, env: { ...process.env, ...env } });
     let out = '';
     p.stdout.on('data', d => { out += d; }); p.stderr.on('data', d => { out += d; });
     const end = ok => { console.log(`${ok ? good('ok  ') : bad('FAIL')} ${name} ${dim(`${((Date.now() - t) / 1000).toFixed(1)}s`)}`); if (!ok) console.log(out.trimEnd()); res(ok); };
@@ -173,6 +173,38 @@ async function pageJs(code) {
   finally { adb('forward', '--remove', `tcp:${port}`); }
 }
 
+// ---- account server (Cloudflare)
+const WORKER = at('frost-account', 'worker');
+const npx = WIN ? [process.execPath, [path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npx-cli.js')]] : ['npx', []];
+const wrangler = (...a) => [npx[0], [...npx[1], '-y', 'wrangler@4.177.0', ...a]];
+function buildRules() {
+  run('rustup', ['target', 'add', 'wasm32-unknown-unknown']);
+  run('cargo', ['build', '--release', '-p', 'frost-account-rules', '--target', 'wasm32-unknown-unknown']);
+  fs.copyFileSync(path.join(process.env.CARGO_TARGET_DIR || at('target'), 'wasm32-unknown-unknown/release/frost_account_rules.wasm'), path.join(WORKER, 'rules.wasm'));
+}
+async function serverTest() {
+  buildRules();
+  const cargo = ['test', '-p', 'frost-account', '--features', 'server,client'];
+  run('cargo', [...cargo, '--no-run']);
+  const url = 'http://127.0.0.1:18787', state = fs.mkdtempSync(path.join(os.tmpdir(), 'frost-worker-'));
+  if (await fetch(url).catch(() => null)) stop(`Something already answers on ${url}`);
+  const [cmd, args] = wrangler('dev', '-c', 'test/wrangler.jsonc', '--ip', '127.0.0.1', '--port', '18787', '--persist-to', state);
+  const p = spawn(cmd, args, { cwd: WORKER, detached: !WIN, env: { ...process.env, CI: '1' } });
+  let out = '', ended = false;
+  p.stdout.on('data', d => { out += d; }); p.stderr.on('data', d => { out += d; }); p.on('exit', () => { ended = true; }); p.on('error', e => { out += e.message; ended = true; });
+  try {
+    for (let i = 0; !(await fetch(url).catch(() => null))?.ok; i++) { if (ended || i > 180) stop(`The local Cloudflare server didn't start:\n${out}`); await sleep(500); }
+    // the very first request finds everything cold, as after a pause on Cloudflare
+    const r = await fetch(`${url}/t/cold/v1/register`, { method: 'POST', body: JSON.stringify({ username: 'cold-start', password: 'correct horse battery' }) });
+    if (!r.ok) stop(`The first request after a start failed: ${r.status} ${await r.text()}`);
+    const both = await Promise.all([step('standalone server', 'cargo', cargo), step('Cloudflare server', 'cargo', [...cargo, '--test', 'accounts'], { FROST_WORKER_URL: url })]);
+    if (!both.every(Boolean)) stop('something failed, see above');
+  } catch (e) { console.log(out.slice(-4000)); throw e; } finally {
+    if (!ended) { if (WIN) ask('taskkill', ['/PID', String(p.pid), '/T', '/F']); else process.kill(-p.pid); }
+    await sleep(500); fs.rmSync(state, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  }
+}
+
 // ---- commands: [usage, what it does, function]
 export const COMMANDS = {
   doctor: ['doctor', 'What this computer has and lacks, and how to get it', () => {
@@ -250,6 +282,14 @@ export const COMMANDS = {
     }
     const pid = adb('shell', 'pidof', APP_ID) || stop('Frost isn’t running on the phone');
     run(adbPath(), ['logcat', `--pid=${pid}`]);
+  }],
+  server: ['server <test|deploy --yes>', 'The account server on Cloudflare: test it locally (and the standalone one), or put it live', async ([w, yes]) => {
+    if (w === 'test') { await serverTest(); return console.log(good('Both servers pass.')); }
+    if (w !== 'deploy') stop('server test or server deploy');
+    if (yes !== '--yes') stop('This replaces what answers at the address built into every app. The accounts must already be there (docs/CROSS-PLATFORM-ARCHITECTURE.md, section 8). If they are: server deploy --yes');
+    buildRules();
+    if (/not authenticated/i.test(ask(...wrangler('whoami')) ?? 'not authenticated')) run(...wrangler('login'));
+    run(...wrangler('deploy'), { cwd: WORKER });
   }],
   logs: ['logs [--installed]', "Follows the dev copy's log, or the installed Frost's", async a => {
     const base = process.env.APPDATA || (process.platform === 'darwin' ? path.join(HOME, 'Library', 'Application Support') : path.join(HOME, '.local', 'share'));

@@ -54,7 +54,8 @@ the DSP and the analyser.
 
 ## 3. Backend infrastructure
 
-A small Frost-operated account service (this repository: `frost-account`):
+A small Frost-operated account service (this repository: `frost-account`). A version for Cloudflare is ready (section 8);
+this is the standalone one:
 
 - **Rust + axum + SQLite** (one server, WAL mode). SQLite's `UNIQUE` constraint on the normalised username makes
   registration races impossible to win twice; it handles thousands of users on a single small server. The schema
@@ -80,8 +81,8 @@ A small Frost-operated account service (this repository: `frost-account`):
 
 | Item | Needed for | Cost |
 |---|---|---|
-| Server (any small VPS or container host, 1 vCPU / 1 GB) | accounts and sync | ≈ $5–7 / month |
-| Domain name (for HTTPS on the account server) | accounts | ≈ $10–15 / year |
+| Server | accounts and sync | free (owner's computer today; Cloudflare free plan prepared, section 8) |
+| Domain name | not needed: the server uses a `workers.dev` address | – |
 | TLS certificate | HTTPS | free (Let's Encrypt via Caddy) |
 | Apple Developer Program | macOS signing + notarization (Developer ID), iOS TestFlight/App Store | $99 / year |
 | A Mac (or a hosted macOS CI runner) | every macOS and iOS build | hardware, or CI minutes |
@@ -114,11 +115,30 @@ installing a newer signed APK.
 - Folder scanning by path: phones use pickers and granted permissions.
 - In-app updater: Windows and macOS only.
 
-## 8. Phase 1 status (accounts) and how to run the server
+## 8. The account server
 
-Built and tested locally (see the final report for the test list). Not yet hosted anywhere: until a server
-exists at a real HTTPS address, the Account page asks for a server address and accounts can't be created by
-other people.
+**Status (2026-12-22): built and tested locally, not live yet.** Until `node dev.mjs server deploy --yes` and the move of the
+existing accounts, `https://frost-accounts.frostmusic.workers.dev`, the address built into every app, still leads to
+the standalone server on the owner's computer. Don't deploy before moving the accounts: the new server starts empty.
+
+It is made for Cloudflare's free plan and keeps that address: `frost-account/worker/`. A Worker passes requests to one Durable Object, which holds all accounts in its own
+SQLite database. The rules and the Argon2id hashing are the same Rust code as the standalone server's, compiled to
+WebAssembly, and the same end-to-end tests run against both (`node dev.mjs server test`).
+
+- **Put a change live**: `node dev.mjs server deploy --yes` (signs in to Cloudflare the first time). Accounts stay.
+- **Free limits**: 100,000 requests, 5 million rows read and 100,000 rows written a day, 5 GB stored. Past a daily
+  limit, sign-in and sync fail until midnight UTC; nothing is charged and signed-in apps keep working offline.
+- **Speed**: one object answers everything, roughly ten sign-ins a second.
+- **Going back in time**: Cloudflare keeps 30 days of history of the database (point-in-time recovery). For a copy of
+  your own: `npx cf durable-objects export --worker frost-accounts --class Accounts --name accounts`. It holds hashes
+  and usernames, so keep it private.
+- **Making an admin**: only the owner can, in the Cloudflare dashboard (Durable Objects, Data Studio, object
+  `accounts`): `UPDATE users SET admin = 1 WHERE username_key = '<name in lower case>'`.
+- Rate limits are stored with the accounts, so a restart doesn't forget failed sign-ins.
+
+### The standalone server
+
+The same service as one program with a SQLite file, for hosting it yourself.
 
 Running it (Linux server, as a non-root user):
 
@@ -141,7 +161,7 @@ does list usernames, so keep backups private. Rate limits are kept in memory and
 
 ## 9. Phase 2 status (sync)
 
-Synced, when the person turns sync on (off by default): playlists, liked songs, and the look (theme,
+Synced from the moment someone signs in (each device can turn it off, and keeps that choice): playlists, liked songs, and the look (theme,
 palette, colours, glass, motion, visualizer and record settings) plus shuffle, repeat and autoplay.
 Each device keeps its own volume, audio output, equalizer/DSP, folders, window placement and history.
 

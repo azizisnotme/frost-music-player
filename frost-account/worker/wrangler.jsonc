@@ -1,0 +1,13 @@
+{
+  // The Frost account server: https://frost-accounts.frostmusic.workers.dev (the address built into every app).
+  // Deploy with `node dev.mjs server deploy`, which builds rules.wasm first.
+  "name": "frost-accounts",
+  "main": "src/accounts.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": { "bindings": [{ "name": "ACCOUNTS", "class_name": "Accounts" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Accounts"] }],
+  // errors only: request logs would hold addresses and headers
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } }
+}

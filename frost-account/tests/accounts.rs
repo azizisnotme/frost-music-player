@@ -1,14 +1,50 @@
 //! End-to-end: a real server on a loopback port with a throwaway database, driven by the real client.
+//! With FROST_WORKER_URL set they drive the Cloudflare server instead (`node dev.mjs server test`).
 
 use frost_account::client::{Client, Error};
 use frost_account::server::{serve, App, Config, Limits};
 use std::sync::Arc;
 
 struct Server {
-    app: Arc<App>,
+    /// None when the tests drive the Cloudflare server
+    app: Option<Arc<App>>,
     client: Client,
-    _dir: TempDir,
+    _dir: Option<TempDir>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
+}
+impl Server {
+    /// Asks the Cloudflare test server (worker/test/server.js) to look at or change its database.
+    async fn ask<T: serde::de::DeserializeOwned>(&self, what: &str, v: serde_json::Value) -> T {
+        let r = reqwest::Client::new()
+            .post(format!("{}/test/{what}", self.client.base()))
+            .json(&v)
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success(), "{what}: {}", r.status());
+        r.json().await.unwrap()
+    }
+    async fn stored(&self, username: &str) -> Option<(String, String, Vec<String>)> {
+        match &self.app {
+            Some(a) => a.stored(username),
+            None => self.ask("stored", json!({"username": username})).await,
+        }
+    }
+    async fn age_sessions(&self, secs: i64) {
+        match &self.app {
+            Some(a) => a.age_sessions(secs),
+            None => self.ask("age", json!({"secs": secs})).await,
+        }
+    }
+    async fn set_admin(&self, username: &str, on: bool) -> bool {
+        match &self.app {
+            Some(a) => a.set_admin(username, on).is_ok(),
+            None => {
+                self.ask("admin", json!({"username": username, "on": on}))
+                    .await
+            }
+        }
+    }
 }
 impl Drop for Server {
     fn drop(&mut self) {
@@ -26,6 +62,23 @@ impl Drop for TempDir {
 }
 
 async fn start(limits: Limits) -> Server {
+    if let Ok(url) = std::env::var("FROST_WORKER_URL") {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let name = format!("{}-{}", t.unwrap().as_nanos(), rand_suffix());
+        let s = Server {
+            app: None,
+            client: Client::new(&format!("{url}/t/{name}")).unwrap(),
+            _dir: None,
+            stop: None,
+        };
+        let l = json!({
+            "register": limits.register_per_ip_hour, "login": limits.login_per_ip_15m,
+            "loginFail": limits.login_fail_per_user_15m, "recover": limits.recover_per_ip_hour,
+            "recoverFail": limits.recover_fail_per_user_hour, "sync": limits.sync_per_user_15m,
+        });
+        s.ask::<()>("limits", l).await;
+        return s;
+    }
     let dir = std::env::temp_dir().join(format!(
         "frost-account-test-{}-{}",
         std::process::id(),
@@ -46,9 +99,9 @@ async fn start(limits: Limits) -> Server {
         .await;
     });
     Server {
-        app,
+        app: Some(app),
         client: Client::new(&base).unwrap(),
-        _dir: TempDir(dir),
+        _dir: Some(TempDir(dir)),
         stop: Some(tx),
     }
 }
@@ -126,7 +179,7 @@ async fn register_login_and_unique_names() {
     assert_eq!(wrong.code(), "credentials");
 
     // nothing is stored in the clear
-    let (pw, rch, toks) = s.app.stored("olivia").unwrap();
+    let (pw, rch, toks) = s.stored("olivia").await.unwrap();
     assert!(pw.starts_with("$argon2id$") && !pw.contains(PW));
     assert!(rch.starts_with("$argon2id$") && !rch.contains(&rc.replace('-', "")));
     assert_eq!(toks.len(), 2);
@@ -200,7 +253,7 @@ async fn sessions_logout_revoke_and_expiry() {
 
     // a session unused for longer than the idle limit has ended
     let e = c.login("devices", PW, "old").await.unwrap();
-    s.app.age_sessions(31 * 86_400);
+    s.age_sessions(31 * 86_400).await;
     assert_eq!(code(c.me(&e.token).await), "unauthorized");
 
     // garbage tokens
@@ -315,7 +368,7 @@ async fn delete_account_frees_the_name() {
     c.delete_account(&a.token, PW).await.unwrap();
     assert_eq!(code(c.me(&b.token).await), "unauthorized");
     assert_eq!(code(c.login("leaving", PW, "x").await), "credentials");
-    assert!(s.app.stored("leaving").is_none());
+    assert!(s.stored("leaving").await.is_none());
     assert!(c
         .register("Leaving", "another good password", "x")
         .await
@@ -756,8 +809,8 @@ async fn admins_manage_accounts_but_never_see_secrets() {
         code(c.admin_act(&joe.token, "boss", "delete").await),
         "forbidden"
     );
-    assert!(s.app.set_admin("nobody", true).is_err());
-    s.app.set_admin("Boss", true).unwrap();
+    assert!(!s.set_admin("nobody", true).await);
+    assert!(s.set_admin("Boss", true).await);
     assert!(c.me(&boss.token).await.unwrap().admin);
 
     let list = c.admin_users(&boss.token).await.unwrap();
@@ -799,8 +852,8 @@ async fn admins_manage_accounts_but_never_see_secrets() {
     );
 
     c.admin_act(&boss.token, "joe", "delete").await.unwrap();
-    assert!(s.app.stored("joe").is_none());
+    assert!(s.stored("joe").await.is_none());
     assert_eq!(c.admin_users(&boss.token).await.unwrap().len(), 1);
-    s.app.set_admin("boss", false).unwrap();
+    assert!(s.set_admin("boss", false).await);
     assert_eq!(code(c.admin_users(&boss.token).await), "forbidden");
 }

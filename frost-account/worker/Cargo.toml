@@ -1,0 +1,15 @@
+[package]
+name = "frost-account-rules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Frost's account rules and Argon2id hashing as WebAssembly, for the account server on Cloudflare"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/rules.rs"
+
+[dependencies]
+frost-account = { path = ".." }
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
+serde_json = "1.0.145"

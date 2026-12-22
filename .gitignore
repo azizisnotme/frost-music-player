@@ -32,3 +32,7 @@ desktop.ini
 # Android signing keys
 *.jks
 *.keystore
+
+# The Cloudflare account server: built by dev.mjs, and local test state
+/frost-account/worker/rules.wasm
+.wrangler/
