@@ -41,6 +41,8 @@ function mobileReady() {
     menu(r.right - 220, r.bottom + 4, [
       { icon: 'user', text: u ? `Account: ${u}` : 'Account', run: () => go('account') },
       { icon: 'import', text: 'Universal import', run: () => go('import') },
+      { icon: 'folder', text: ADD_FOLDER, run: addFolder },
+      { icon: 'file', text: 'Import files', run: addFiles },
       { icon: 'download', text: 'Downloads', run: () => go('downloads') },
       { icon: 'settings', text: 'Settings', run: () => go('settings') },
     ]);
@@ -55,6 +57,13 @@ function mobileReady() {
     ]);
   };
   $('.mb-info').onclick = e => { if (!e.target.closest('.fav')) toggleMiniX(true); };
+
+  // a phone freezes Frost in the background: catch up with the other devices when it's opened again
+  let left = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) left = Date.now();
+    else if (Date.now() - left > 30e3) syncSoon();
+  });
 
   // the player: down closes it, sideways on the cover changes the song
   const x = $('#mini-x');

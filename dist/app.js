@@ -192,7 +192,11 @@ document.addEventListener('load', e => {
   if (im.dataset.fb && im.naturalWidth <= 121) { nextFallback(im); return; }
   im.classList.add('ok');
 }, true);
-const inLib = t => t.kind === 'file' || t.fav;
+/** The library: your files, liked songs, and streamed songs in one of your playlists. */
+function libSongs() {
+  const listed = new Set(S.playlists.flatMap(p => p.tracks));
+  return S.all.filter(t => t.kind === 'file' || t.fav || listed.has(t.id));
+}
 const cur = () => S.tracks.get(S.queue[S.qi]);
 const albumKey = t => (t.album_artist || t.artist || '').toLowerCase() + '\u0000' + t.album.toLowerCase();
 
@@ -308,8 +312,8 @@ const refreshSoon = debounce(async () => { await reloadLibrary().catch(fail); re
 
 function albums() {
   const m = new Map();
-  for (const t of S.all) {
-    if (!inLib(t) || !t.album) continue;
+  for (const t of libSongs()) {
+    if (!t.album) continue;
     const k = albumKey(t);
     let a = m.get(k);
     if (!a) m.set(k, a = { key: k, name: t.album, artist: t.album_artist || t.artist, year: t.year, art: '', ids: [], added: 0 });
@@ -323,8 +327,7 @@ function albums() {
 }
 function artists() {
   const m = new Map();
-  for (const t of S.all) {
-    if (!inLib(t)) continue;
+  for (const t of libSongs()) {
     const name = (t.album_artist || t.artist || 'Unknown artist').trim();
     const k = name.toLowerCase();
     let a = m.get(k);
@@ -590,7 +593,7 @@ function renderSleep() {
 }
 setInterval(() => { if (sleep.at) renderSleep(); }, 30e3);
 function togglePlay() {
-  if (S.qi < 0) { const ids = S.all.filter(inLib).map(t => t.id); if (ids.length) playList(ids, 0); return; }
+  if (S.qi < 0) { const ids = libSongs().map(t => t.id); if (ids.length) playList(ids, 0); return; }
   if (!audio.src) { load(S.queue[S.qi], true, S.pendingStart); return; }
   if (audio.paused) audio.play().catch(fail); else audio.pause();
 }
@@ -1316,7 +1319,7 @@ function trackMenu(x, y, id, ctx = {}) {
   ];
   items.push({ icon: 'lyrics', text: 'My lyrics…', run: () => editLyrics(t) });
   if (t.artist) items.push({ icon: 'user', text: 'Go to artist', run: () => go('artist', (t.album_artist || t.artist).trim().toLowerCase()) });
-  if (t.album && inLib(t)) items.push({ icon: 'disc', text: 'Go to album', run: () => go('album', albumKey(t)) });
+  if (t.album && libSongs().includes(t)) items.push({ icon: 'disc', text: 'Go to album', run: () => go('album', albumKey(t)) });
   if (t.kind === 'file' && !MOBILE) items.push({ icon: 'folder', text: 'Show in folder', run: () => invoke('reveal', { path: t.path }).catch(fail) });
   if (t.kind === 'yt') {
     const kept = S.offInfo.get(t.path)?.kept;
@@ -1559,7 +1562,7 @@ function shelf(title, ic, items, more) {
   return `<section class="block"><div class="block-head"><h2>${icon(ic)}${esc(title)}</h2>${more ? `<button class="more" data-more="${more}">See all</button>` : ''}</div><div class="shelf" data-ctx="${esc(title)}">${items.join('')}</div></section>`;
 }
 function recommend() {
-  const lib = S.all.filter(t => t.kind === 'file');
+  const lib = libSongs();
   if (!lib.length) return [];
   const weight = new Map(), g = new Map();
   for (const t of lib) if (t.plays) { weight.set(t.artist.toLowerCase(), (weight.get(t.artist.toLowerCase()) || 0) + t.plays + (t.fav ? 3 : 0)); if (t.genre) g.set(t.genre.toLowerCase(), (g.get(t.genre.toLowerCase()) || 0) + t.plays); }
@@ -1568,7 +1571,7 @@ function recommend() {
   return scored.sort((a, b) => b.s - a.s).slice(0, 20).map(x => x.t);
 }
 VIEWS.home = () => {
-  const lib = S.all.filter(inLib);
+  const lib = libSongs();
   const name = S.settings.name ? `, ${esc(S.settings.name)}` : '';
   if (!lib.length && !S.all.some(t => t.plays)) {
     const p = page(`<h1><span class="grad">${greeting()}${name}</span></h1><p class="lead">Welcome to Frost.</p>
@@ -1631,7 +1634,7 @@ function libF() { if (!S.libF) S.libF = { ...LF0(), ...(S.settings.libFilters ||
 function saveLibF() { set('libFilters', S.libF); }
 const fmtOf = t => t.kind === 'yt' ? 'stream' : (t.path.split('.').pop() || '').toLowerCase();
 const srcOf = t => t.kind === 'yt' ? 'stream' : t.source === 'download' ? 'download' : 'local';
-const SRC_LABEL = { local: 'Local files', download: 'Downloaded', stream: 'Streamed (liked)' };
+const SRC_LABEL = { local: 'Local files', download: 'Downloaded', stream: 'Streamed' };
 const RECENT = [[1, '24 hours'], [7, '7 days'], [30, '30 days'], [90, '90 days']];
 const SORTS = [['added', 'Recently added', -1], ['played', 'Recently played', -1], ['plays', 'Most played', -1], ['liked', 'Most liked', -1], ['title', 'Title (A–Z)', 1], ['artist', 'Artist', 1], ['album', 'Album', 1], ['year', 'Release date', -1], ['dur', 'Duration', 1]];
 /** Every active filter as a removable chip. */
@@ -1666,7 +1669,7 @@ function matchesFilters(t, f) {
 }
 function librarySongs() {
   const f = libF(), q = norm(S.libText).split(/\s+/).filter(Boolean);
-  const rows = S.all.filter(t => inLib(t) && matchesFilters(t, f) && q.every(w => t.hay.includes(w)));
+  const rows = libSongs().filter(t => matchesFilters(t, f) && q.every(w => t.hay.includes(w)));
   const { k, d } = S.libSort;
   const key = { title: t => norm(t.title), artist: t => norm(t.artist) + norm(t.album) + String(t.track_no).padStart(4, '0'), album: t => norm(t.album) + String(t.track_no).padStart(4, '0'), dur: t => t.dur, added: t => t.added, plays: t => t.plays, played: t => t.last_played, liked: t => (t.fav ? 1e9 : 0) + t.plays, year: t => t.year || 0 }[k] || (t => t.added);
   rows.sort((a, b) => { const x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * d || b.added - a.added; });
@@ -1677,7 +1680,7 @@ function facets(rows) {
   return { sources: count(srcOf), genres: count(t => t.genre && t.genre.trim()), artists: count(t => (t.album_artist || t.artist || '').trim()), albums: count(t => t.album), formats: count(fmtOf) };
 }
 function filterPanel(f) {
-  const lib = S.all.filter(inLib), fc = facets(lib), fq = norm(S.fpQ || '');
+  const lib = libSongs(), fc = facets(lib), fq = norm(S.fpQ || '');
   const show = label => !fq || norm(label).includes(fq);
   const chip = (group, v, label, n) => `<button class="chip ${(Array.isArray(f[group]) ? f[group].includes(v) : f[group] === v) ? 'on' : ''}" data-fg="${group}" data-fv="${esc(v)}">${esc(label)}${n != null ? `<small>${n}</small>` : ''}</button>`;
   const sec = (title, body, always) => (always || show(title)) ? `<div class="fsec"><h4>${title}</h4>${body}</div>` : '';
@@ -1745,9 +1748,9 @@ VIEWS.library = () => {
     if (d === 'files') addFiles(); if (d === 'folder') addFolder(); if (d === 'scan') scan(); if (d === 'import') go('import');
   });
   const body = $('#lib-body', p), tools = $('#lib-tools', p);
-  const lib = S.all.filter(inLib);
+  const lib = libSongs();
   if (!lib.length && S.libTab !== 'playlists') {
-    body.innerHTML = emptyState('library', 'No music yet', 'Point Frost at your music folder. It reads tags and cover art, and keeps watching that folder on every launch.',
+    body.innerHTML = emptyState('library', 'No music yet', MOBILE ? 'Find the music on this phone, import some files, or make a playlist from songs you find in Search.' : 'Point Frost at your music folder. It reads tags and cover art, and keeps watching that folder on every launch.',
       `<button class="btn primary" data-do="folder">${icon('folder')}${MOBILE ? 'Find my music' : 'Add a music folder'}</button><button class="btn" data-do="files">${icon('file')}Import files</button>`);
     return p;
   }
@@ -1843,9 +1846,13 @@ function wireHero(p, ids) {
     if (a === 'play') playList(ids);
     if (a === 'shuffle') { const s = shuffleArr(ids.slice()); playList(s); }
     if (a === 'queue') addToQueue(ids);
+    if (a === 'more') {   // phones: the actions app.css leaves out of the row
+      const r = e.target.closest('[data-h]').getBoundingClientRect();
+      menu(r.left, r.bottom + 6, $$('.hero .actions [data-ic]', p).filter(b => !b.disabled).map(b => ({ icon: b.dataset.ic, text: b.textContent, on: b.classList.contains('on'), danger: b.classList.contains('danger'), run: () => b.click() })));
+    }
   });
 }
-const heroBtns = (ids, extra = '') => `<button class="btn primary" data-h="play" ${ids.length ? '' : 'disabled'}>${icon('play')}Play</button><button class="btn" data-h="shuffle" ${ids.length ? '' : 'disabled'}>${icon('shuffle')}Shuffle</button><button class="btn" data-h="queue" ${ids.length ? '' : 'disabled'}>${icon('addq')}Add to queue</button>${extra}`;
+const heroBtns = (ids, extra = '') => `<button class="btn primary" data-h="play" ${ids.length ? '' : 'disabled'}>${icon('play')}Play</button><button class="btn" data-h="shuffle" ${ids.length ? '' : 'disabled'}>${icon('shuffle')}Shuffle</button><button class="btn" data-h="queue" data-ic="addq" ${ids.length ? '' : 'disabled'}>${icon('addq')}Add to queue</button>${extra}${MOBILE ? `<button class="btn" data-h="more" aria-label="More">${icon('more')}</button>` : ''}`;
 
 VIEWS.album = key => {
   const a = albums().find(x => x.key === key);
@@ -1879,10 +1886,10 @@ VIEWS.playlist = id => {
   const mark = S.offLists.has(id), tr = ids.map(i => S.tracks.get(i));
   const known = tr.every(t => S.off.has(t.path));
   const avail = tr.filter(keptOffline).length;
-  const extra = `<button class="btn ${mark ? 'on' : ''}" data-pl="offline" aria-pressed="${mark}">${icon('download')}${mark ? 'Offline on' : 'Make available offline'}</button><button class="btn" data-pl="rename">${icon('edit')}Rename</button><button class="btn" data-pl="export">${icon('export')}Export</button><button class="btn danger" data-pl="delete">${icon('trash')}Delete</button>`;
+  const extra = `<button class="btn ${mark ? 'on' : ''}" data-pl="offline" data-ic="download" aria-pressed="${mark}">${icon('download')}${mark ? 'Offline on' : 'Make available offline'}</button><button class="btn" data-pl="rename" data-ic="edit">${icon('edit')}Rename</button><button class="btn" data-pl="export">${icon('export')}Export</button><button class="btn danger" data-pl="delete" data-ic="trash">${icon('trash')}Delete</button>`;
   const p = page(heroHTML({ kind: 'Playlist', title: pl.name, sub: `${plural(ids.length, 'song')} · ${fmtLong(total)}${(mark || !S.net) && known ? ` · ${avail} of ${ids.length} available offline` : ''}`, img: plArt(pl), ph: 'queue', actions: heroBtns(ids, extra) }));
   if (mark && known && ids.length) p.append(el(offSummary(tr)));
-  if (!ids.length) p.append(el(emptyState('music', 'This playlist is empty', 'Right-click any song and choose “Add to playlist”.')));
+  if (!ids.length) p.append(el(emptyState('music', 'This playlist is empty', `${MOBILE ? 'Tap ⋯ next to' : 'Right-click'} any song and choose “Add to playlist”.`)));
   else p.append(songList(ids, {
     status: mark || !S.net ? offChip : null,
     onReorder: (from, to) => { const t = ids.slice(); const [x] = t.splice(from, 1); t.splice(to > from ? to - 1 : to, 0, x); savePlaylist(pl, t); },
@@ -1901,7 +1908,7 @@ VIEWS.playlist = id => {
       try { await invoke('offline_playlist', { id: pl.id, on: !mark }); if (mark) S.offLists.delete(pl.id); else S.offLists.add(pl.id); await refreshOffline(tr); rerender(); } catch (er) { fail(er); }
     }
     if (a === 'retry') { invoke('offline_retry', { ids: tr.filter(t => ['failed', 'none'].includes(S.off.get(t.path))).map(t => t.id) }).catch(fail); toast('Searching again'); }
-    if (a === 'delete' && await confirmBox(`Delete “${pl.name}”?`, `The playlist is removed. Songs stay in your library.${mark ? ' Offline copies only this playlist needed are deleted.' : ''}`, 'Delete', true)) {
+    if (a === 'delete' && await confirmBox(`Delete “${pl.name}”?`, `The playlist is removed. Your files and liked songs stay in your library.${mark ? ' Offline copies only this playlist needed are deleted.' : ''}`, 'Delete', true)) {
       try { await invoke('playlist_delete', { id: pl.id }); S.playlists = S.playlists.filter(x => x.id !== pl.id); toast('Playlist deleted'); goBack(); } catch (er) { fail(er); }
     }
   });
@@ -2472,7 +2479,7 @@ VIEWS.search = () => {
     if (show('albums') && r.albums.length) { const s = el(`<section class="block"><div class="block-head"><h2>Albums</h2></div><div class="${f === 'all' ? 'shelf' : 'grid'}">${r.albums.map(albumCard).join('')}</div></section>`); wireCards(s); sr.append(s); }
     if (show('playlists') && r.playlists.length) { const s = el(`<section class="block"><div class="block-head"><h2>Playlists</h2></div><div class="${f === 'all' ? 'shelf' : 'grid'}">${r.playlists.map(playlistCard).join('')}</div></section>`); wireCards(s); sr.append(s); }
     if (show('genres')) {
-      const wq = norm(q), g = [...new Set(S.all.filter(inLib).map(t => (t.genre || '').trim()).filter(x => x && norm(x).includes(wq)))];
+      const wq = norm(q), g = [...new Set(libSongs().map(t => (t.genre || '').trim()).filter(x => x && norm(x).includes(wq)))];
       if (g.length) {
         const s = el(`<section class="block"><div class="block-head"><h2>Genres in your library</h2></div><div class="chips">${g.map(x => `<button class="chip" data-genre="${esc(x)}">${esc(x)}</button>`).join('')}</div></section>`);
         s.onclick = e => { const b = e.target.closest('[data-genre]'); if (b) { S.libTab = 'songs'; S.libF = { ...LF0(), genres: [b.dataset.genre] }; saveLibF(); go('library'); } };

@@ -1336,7 +1336,8 @@ body::after {
 }
 
 /* type: crystal-white headings with a cold edge */
-h1 { background: linear-gradient(180deg, var(--text) 40%, color-mix(in srgb, var(--accent) 45%, var(--text))); -webkit-background-clip: text; background-clip: text; color: transparent; }
+/* the padding: the fill ends at the box, which the tails of g, p and y reach below */
+h1 { padding-bottom: .16em; background: linear-gradient(180deg, var(--text) 40%, color-mix(in srgb, var(--accent) 45%, var(--text))); -webkit-background-clip: text; background-clip: text; color: transparent; }
 :root.light h1 { background: none; color: var(--text); }
 .block-head h2 svg, .page-head h2 svg { color: var(--accent); filter: drop-shadow(0 0 6px var(--glow)); }
 
@@ -1674,6 +1675,7 @@ textarea.own-lyrics { width: 100%; height: auto; min-height: 180px; padding: 10p
 :root.mobile .cat-rows, :root.mobile .cat-rows.two { grid-template-columns: minmax(0, 1fr); }
 :root.mobile .cat-rows .cr { grid-template-columns: 46px minmax(0, 1fr) auto 40px 40px; }
 :root.mobile .card .hover-play { opacity: 1; transform: none; width: 38px; height: 38px; }
+:root.mobile .card.round .hover-play { right: 12%; bottom: 12%; }
 :root.mobile .card:hover { transform: none; }
 /* a tap anywhere on a song plays it; its menu has Go to artist */
 :root.mobile :is(.crt .ta, .pop-a) [data-artist] { pointer-events: none; }
@@ -1687,10 +1689,16 @@ textarea.own-lyrics { width: 100%; height: auto; min-height: 180px; padding: 10p
 :root.mobile :is(#view, .lp-scroll, .lf-scroll, .np-lyrics)::-webkit-scrollbar { display: none; }
 
 /* pages */
-:root.mobile .hero { flex-direction: column; align-items: center; text-align: center; gap: 16px; padding: 18px 14px; }
-:root.mobile .hero .cover { width: min(56vw, 240px); height: min(56vw, 240px); }
-:root.mobile .hero h1 { font-size: 26px; overflow-wrap: anywhere; }
-:root.mobile .hero .actions { justify-content: center; }
+/* cover beside the title, one row of buttons below: the songs start on the first screen */
+:root.mobile .hero:not(.chero) { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 0 14px; padding: 8px 0; margin-bottom: 8px; }
+:root.mobile .hero:not(.chero) > div:last-child { display: contents; }
+:root.mobile .hero:not(.chero) .cover { width: 100%; height: auto; aspect-ratio: 1; grid-row: 1 / 4; align-self: center; }
+:root.mobile .hero:not(.chero) .kind { align-self: end; }
+:root.mobile .hero:not(.chero) h1 { font-size: 23px; margin: 4px 0; overflow-wrap: anywhere; }
+:root.mobile .hero:not(.chero) .actions { grid-column: 1 / -1; flex-wrap: nowrap; }
+:root.mobile .hero:not(.chero) .actions [data-ic] { display: none; }
+:root.mobile .hero:not(.chero) .actions :is([data-h="play"], [data-h="shuffle"]) { flex: 1; justify-content: center; }
+:root.mobile .chero { flex-direction: column; align-items: center; text-align: center; gap: 16px; }
 :root.mobile .room { padding: 18px; margin-bottom: 18px; grid-template-columns: 1fr; }
 :root.mobile .room-sleeve, :root.mobile .room-stats { display: none; }
 :root.mobile .set { flex-wrap: wrap; gap: 10px 14px; }
@@ -1713,7 +1721,7 @@ textarea.own-lyrics { width: 100%; height: auto; min-height: 180px; padding: 10p
 :root.mobile .page-head { gap: 10px; margin-bottom: 14px; }
 :root.mobile .page-head .grow { flex: 1 1 100%; }
 :root.mobile .page-head > .btn { flex: 1 1 auto; justify-content: center; padding: 0 12px; font-size: 13px; }
-:root.mobile .page-head > .btn[data-do="scan"] { display: none; }
+:root.mobile .page-head > .btn[data-do] { display: none; }   /* they are in the ⋯ menu, and on the page while the library is empty */
 :root.mobile .toolbar { display: block; }
 :root.mobile .toolbar .seg, :root.mobile #lib-tools { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 :root.mobile .toolbar .seg > button, :root.mobile #lib-tools > * { flex: none; }
@@ -1758,5 +1766,5 @@ textarea.own-lyrics { width: 100%; height: auto; min-height: 180px; padding: 10p
   :root.mobile .songs .r { grid-template-columns: minmax(0, 2fr) minmax(0, 1.2fr) auto 44px !important; }
   :root.mobile .songs .r .c-al { display: block; }
   :root.mobile .songs.no-album .r .c-al { display: none; } :root.mobile .songs.no-album .r { grid-template-columns: minmax(0, 1fr) auto 44px !important; }
-  :root.mobile .hero { flex-direction: row; text-align: left; align-items: flex-end; } :root.mobile .hero .cover { width: 200px; height: 200px; } :root.mobile .hero .actions { justify-content: flex-start; }
+  :root.mobile .hero:not(.chero) { grid-template-columns: 200px minmax(0, 1fr); } :root.mobile .hero .actions { max-width: 460px; }
 }

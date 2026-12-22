@@ -15,6 +15,13 @@
     const ids = S.all.filter(t => t.kind === 'file').sort((a, b) => a.path.localeCompare(b.path)).map(t => t.id);
     await say('import', ids.length === 3, `${ids.length} songs of ${found} files`);
     if (!ids.length) throw new Error('nothing to play');
+    // a streamed song that is only in a playlist (as after a sync) belongs to the library
+    const r0 = await invoke('track_remote', { track: { vid: 'frosttest02', title: 'Only in a playlist', artist: 'Selftest', dur: 1000, thumb: '' } }), sid = r0.id ?? r0;
+    await reloadLibrary();
+    const before = libSongs().length, pid = await invoke('playlist_create', { name: 'Selftest', tracks: [sid] });
+    await reloadLibrary();
+    await say('playlist-in-library', libSongs().length === before + 1 && libSongs().some(t => t.id === sid), `${before} -> ${libSongs().length}`);
+    await invoke('playlist_delete', { id: pid }); await reloadLibrary();
     S.settings.autoplay = false;
     playList(ids.slice(0, 2), 0, 'list');
     await say('play', await until(() => audio.currentTime > 1, 10000), st());

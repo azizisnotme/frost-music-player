@@ -192,6 +192,7 @@ class PlayerPlugin: Plugin, UIDocumentPickerDelegate {
     guard items.indices.contains(index) else { return }
     ended = false
     waiting = false
+    waitPos = pos
     problem = ""
     lastStarted = ""
     guard let url = address(items[index].url) else {
@@ -237,6 +238,7 @@ class PlayerPlugin: Plugin, UIDocumentPickerDelegate {
 
   private func go(to pos: Double) {
     ended = false
+    if waiting { waitPos = pos }
     player.seek(
       to: CMTime(seconds: pos, preferredTimescale: 1000), toleranceBefore: .zero,
       toleranceAfter: .zero
@@ -259,7 +261,8 @@ class PlayerPlugin: Plugin, UIDocumentPickerDelegate {
 
   private func fail(_ why: String) {
     if !online && wantsPlay && items.indices.contains(index) && items[index].url.hasPrefix("http") {
-      if !waiting { waitPos = position }
+      // a stream that failed before it sounded has no position yet: keep the one it was asked to start at
+      if !waiting && position > 0 { waitPos = position }
       waiting = true
       publish()
       return
