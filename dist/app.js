@@ -1486,41 +1486,64 @@ async function renderEngine() {
   n.textContent = !s ? '' : s.state === 'ready' ? 'Ready.' : s.state === 'provisioning' ? 'Setting up (first run download, about 24 MB)…' : (s.problem || 'Not set up.');
   if (s && s.state === 'provisioning') setTimeout(renderEngine, 1500);
 }
-// ---- updates: signed releases from GitHub; the user always chooses when to install
+// ---- updates from Frost's GitHub releases. Automatic: downloaded and verified in the background, then installed
+// when Frost closes (computers) or is out of sight and silent (Android). An iPhone app can't replace itself.
 const RELEASES_PAGE = 'https://github.com/azizisnotme/frost-music-player/releases/latest';   // same repository as plugins.updater.endpoints
-async function checkUpdate(quiet) {
+let upd = null, updBusy = false;   // the downloaded update: { version, notes, path }
+const why = e => String(e && e.message || e);   // the phone player answers with an object
+const onQuit = () => { if (!MOBILE) invoke('update_on_quit', { on: !!upd && S.settings.autoUpdate }).catch(() => {}); };
+async function autoUpdate() {
+  if (!S.settings.autoUpdate || updBusy) return;
+  updBusy = true;
+  try {
+    const r = await invoke('update_check');
+    if (!r || r.version === S.settings.skipVersion || upd && upd.version === r.version) return;
+    if (MOBILE && !ANDROID) { upd = r; whenFree(() => offerUpdate(r)); return; }
+    try { r.path = await invoke('update_download'); }
+    catch (e) { if (why(e).startsWith('signature:')) whenFree(() => offerUpdate(r)); return; }
+    upd = r; onQuit();
+    if (S.settings.autoUpdate) toast(`Frost ${r.version} is downloaded. It installs ${MOBILE ? 'while you’re not using Frost' : 'when you close Frost'}.`);
+  } catch { } finally { updBusy = false; }   // no connection: the next round asks again
+}
+if (ANDROID) document.addEventListener('visibilitychange', () => {
+  const r = upd;
+  if (document.hidden && r && S.settings.autoUpdate && !activeJobs()) invoke('plugin:frost-player|install_update', { path: r.path, quiet: true })
+    .catch(e => { if (!/busy/.test(why(e)) && upd === r && !$('.upd-prog')) whenFree(() => offerUpdate(r)); });   // Android wants a yes for this one
+});
+async function checkUpdate() {
   let r;
-  try { r = await invoke('update_check'); } catch (e) { if (!quiet) toast(`Couldn't check for updates: ${e}`, true); return; }
-  if (!r) { if (!quiet) toast(`Frost ${S.info.version} is the latest version`); return; }
-  if (quiet && r.version === S.settings.skipVersion) return;   // asked once, the user said skip
-  if (quiet) whenFree(() => offerUpdate(r)); else offerUpdate(r);
+  try { r = await invoke('update_check'); } catch (e) { toast(`Couldn't check for updates: ${why(e)}`, true); return; }
+  if (r) offerUpdate(r); else toast(`Frost ${S.info.version} is the latest version`);
 }
 function offerUpdate(r) {
-  modal(`<h3>Frost ${esc(r.version)} is available</h3><p>You have ${esc(S.info.version)}. Your library, playlists and settings stay as they are.</p>
+  const page = MOBILE && !ANDROID;
+  modal(`<h3>Frost ${esc(r.version)} is available</h3><p>You have ${esc(S.info.version)}. Your library, playlists and settings stay as they are.${ANDROID ? ' Frost closes to update; open it again afterwards. The first time, Android asks you to allow Frost to install apps.' : page ? ' Apple doesn’t let an app replace itself: download the new file and sign it the way you did before.' : ''}</p>
     ${r.notes ? `<div class="report-list"><pre style="white-space:pre-wrap;margin:0;font:inherit">${esc(r.notes)}</pre></div>` : ''}
     <div class="upd-prog" hidden><div class="mb-prog"><i style="width:0%"></i></div><span class="faint"></span></div>
-    <div class="btns"><button class="btn" data-skip>Skip this version</button><button class="btn" data-x>Later</button><button class="btn primary" data-ok>Install and restart</button></div>`, (m, done) => {
+    <div class="btns"><button class="btn" data-skip>Skip this version</button><button class="btn" data-x>Later</button><button class="btn primary" data-ok>${page ? 'Open download page' : ANDROID ? 'Install' : 'Install and restart'}</button></div>`, (m, done) => {
+    const toPage = () => { openUrl(RELEASES_PAGE); done(false); };
     $('[data-x]', m).onclick = () => done(false);
-    $('[data-skip]', m).onclick = () => { set('skipVersion', r.version); done(false); };
-    $('[data-ok]', m).onclick = async () => {
+    $('[data-skip]', m).onclick = () => { set('skipVersion', r.version); upd = null; onQuit(); done(false); };
+    $('[data-ok]', m).onclick = page ? toPage : async () => {
       const btns = $$('.btns button', m), bar = $('.upd-prog', m), fill = $('.upd-prog i', m), txt = $('.upd-prog span', m);
       btns.forEach(b => { b.disabled = true; }); bar.hidden = false; txt.textContent = 'Downloading…';
       saveQueueNow();
       const off = await T.event.listen('update-progress', e => { const [got, total] = e.payload; fill.style.width = total ? `${(got / total * 100).toFixed(1)}%` : '30%'; txt.textContent = total ? `${bytes(got)} of ${bytes(total)}` : bytes(got); });
       try {
-        await invoke('update_install');
-        txt.textContent = 'Installing… Frost restarts by itself.';
+        if (!upd || upd.version !== r.version) { r.path = await invoke('update_download'); upd = r; }
+        fill.style.width = '100%'; txt.textContent = MOBILE ? 'Installing…' : 'Installing… Frost restarts by itself.';
+        if (MOBILE) btns.forEach(b => { b.disabled = false; });   // Android's own question may never be answered
+        await (MOBILE ? invoke('plugin:frost-player|install_update', { path: r.path || upd.path, quiet: false }) : invoke('update_install'));
       } catch (e) {
-        off(); btns.forEach(b => { b.disabled = false; });
-        if (String(e).startsWith('signature:')) {
+        btns.forEach(b => { b.disabled = false; });
+        if (why(e).startsWith('signature:')) {
           // neither built-in key verifies this release: never install it silently, hand over to the release page
           txt.textContent = 'This update can’t be verified automatically, so nothing was installed. Download the installer from the official release page and run it: your library and settings stay as they are.';
           $('[data-ok]', m).textContent = 'Open download page';
-          $('[data-ok]', m).onclick = () => { openUrl(RELEASES_PAGE); done(false); };
-        } else txt.textContent = `Update failed: ${e}. Nothing was changed; try again or download it from the releases page.`;
-        // the release object was used up: fetch it again so Install can retry
-        invoke('update_check').catch(() => {});
-      }
+          $('[data-ok]', m).onclick = toPage;
+        } else if (/cancelled/.test(why(e))) bar.hidden = true;
+        else { if (/isn't there/.test(why(e))) upd = null; txt.textContent = `Update failed: ${why(e)}. Nothing was changed; try again or download it from the releases page.`; }
+      } finally { off(); }
     };
   });
 }
@@ -2850,7 +2873,7 @@ VIEWS.settings = () => {
     ${row('Resume where I left off', 'Restore the queue and position on launch', tg('resume'))}
     ${row('Start maximized', '', tg('startMax'))}
     ${row('Version', `Frost Music Player ${esc(info.version || '')}`, `<button class="btn sm" data-upd="check">Check for updates</button>`)}
-    ${row('Check for updates automatically', 'Looks for a new official release a few seconds after launch. You always choose when to install.', tg('autoUpdate'))}
+    ${row(MOBILE && !ANDROID ? 'Tell me about updates' : 'Update automatically', MOBILE && !ANDROID ? 'Says so when a new Frost is out. Apple doesn’t let an app update itself outside the App Store.' : `New versions download in the background and install ${MOBILE ? 'while you’re not using Frost and nothing is playing' : 'when you close Frost'}.`, tg('autoUpdate'))}
     ${row('Streaming engine', '<span data-engine>Checking…</span> Needed only for online songs; your own music plays without it.', `<button class="btn sm" data-engine-fix>Repair</button>`)}
     ${row('Playback diagnostics', 'Songs whose original upload didn’t play: what was searched, every result considered and why, and what plays instead', `<button class="btn sm" data-pdiag>Open</button>`)}
     ${row('Last import report', 'Every file the last scan or import skipped or couldn’t read, and why', `<button class="btn sm" data-report>Open</button>`)}
@@ -2875,6 +2898,7 @@ VIEWS.settings = () => {
       if (k === 'miniEnabled' && !s.miniEnabled && miniOpen) T.event.emitTo('mini', 'mini-close', true).catch(() => {});
       if (k.startsWith('mini')) miniChanged();
       if (k === 'autoplay') autoplaySet(s.autoplay);
+      if (k === 'autoUpdate') { onQuit(); autoUpdate(); }
       if (k === 'autoplayLists' && typeof radioTick === 'function') radioTick();
       applyAppearance(); sendMini(); return;
     }
@@ -2910,7 +2934,7 @@ VIEWS.settings = () => {
     if (e.target.closest('[data-areset]')) { const p = FrostAudio.PRESETS.neutral, d = FrostAudio.DEFAULTS; setAudio({ dspBass: p.bass, dspWidth: p.width, dspXfeed: p.xfeed, limiter: d.limiter, limCeiling: d.ceiling, dspBypass: d.bypass }); setEq(FrostAudio.EQ_PRESETS.flat.gains); toast('Audio settings reset'); }
     const eqp = e.target.closest('[data-eqp]'); if (eqp) setEq(FrostAudio.EQ_PRESETS[eqp.dataset.eqp].gains);
     if (e.target.closest('.adiag-wrap > summary')) setTimeout(() => { applyDsp(); renderAudioDiag(); }, 0);
-    if (e.target.closest('[data-upd="check"]')) checkUpdate(false);
+    if (e.target.closest('[data-upd="check"]')) checkUpdate();
     if (e.target.closest('[data-engine-fix]')) { invoke('engine_repair').then(() => { toast('Downloading a fresh copy of the streaming engine…'); setTimeout(renderEngine, 600); }).catch(fail); }
     if (e.target.closest('[data-report]')) invoke('import_report').catch(fail);
     if (e.target.closest('[data-pdiag]')) invoke('playback_report').catch(fail);
@@ -3310,7 +3334,7 @@ async function init() {
   addEventListener('online', () => checkNet()); addEventListener('offline', () => checkNet());
   if (MOBILE) document.addEventListener('visibilitychange', () => { if (!document.hidden) checkNet(); });
   checkNet();
-  if (S.settings.autoUpdate && !MOBILE) setTimeout(() => checkUpdate(true), 12000);
+  setTimeout(autoUpdate, 12000); setInterval(autoUpdate, 6 * 3600e3);
   if (MOBILE) { mobileReady(); if (S.settings.autoScan && S.settings.musicDirs.length) scan(S.settings.musicDirs, true); return; }
   if (S.settings.startMax) T.window.getCurrentWindow().maximize().catch(() => {});
   // one place decides whether the window can be seen: the visualizer, word-synced lyrics and snowfall all ask offScreen()

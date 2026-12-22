@@ -2,8 +2,13 @@ package app.frost.player
 
 import android.Manifest
 import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageInstaller
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Network
@@ -89,6 +94,12 @@ class PickArgs {
 class StateArgs {
     /** Look without taking `started` and `failed`. */
     var peek: Boolean = false
+}
+
+@InvokeArg
+class UpdateArgs {
+    var path: String = ""
+    var quiet: Boolean = false
 }
 
 @InvokeArg
@@ -512,6 +523,85 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity), Player.Li
             } catch (e: Exception) {
                 invoke.reject("Couldn't list the music on this phone: ${e.message}")
             }
+        }
+    }
+
+    // ---------------------------------------------------------------- update
+
+    private var installing: Invoke? = null
+
+    /** Installs a newer Frost that is already downloaded; Android refuses one signed with another key, and ends
+     *  this app when it is done. `quiet`: only while Frost is out of sight and silent, and never with a question. */
+    @Command
+    fun installUpdate(invoke: Invoke) {
+        val a = invoke.parseArgs(UpdateArgs::class.java)
+        val f = File(a.path).canonicalFile
+        if (!f.isFile || !f.path.startsWith(activity.cacheDir.canonicalPath + File.separator)) return invoke.reject("The update isn't there any more")
+        if (a.quiet && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return invoke.reject("ask")
+        main.postDelayed({
+            if (a.quiet && (installing != null || inFront() || PlaybackService.player?.playWhenReady == true)) invoke.reject("busy")
+            else {
+                // Android's question can get lost without an answer (another app in front): asking again starts over
+                installing?.reject("cancelled")
+                installing = invoke
+                thread {
+                    try {
+                        install(f, a.quiet, invoke)
+                    } catch (e: Exception) {
+                        installed(invoke, "Couldn't install the update: ${e.message}")
+                    }
+                }
+            }
+        }, if (a.quiet) 5000 else 0)
+    }
+
+    private fun installed(invoke: Invoke, problem: String) = main.post {
+        if (installing === invoke) {
+            invoke.reject(problem)
+            installing = null
+        }
+    }
+
+    private fun install(f: File, quiet: Boolean, invoke: Invoke) {
+        val app = activity.applicationContext
+        val installer = app.packageManager.packageInstaller
+        val p = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+        p.setAppPackageName(app.packageName)
+        p.setSize(f.length())
+        var flags = PendingIntent.FLAG_UPDATE_CURRENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            p.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            flags = flags or PendingIntent.FLAG_MUTABLE   // the installer adds its answer
+        }
+        installer.mySessions.forEach { installer.abandonSession(it.sessionId) }
+        val id = installer.createSession(p)
+        val action = "${app.packageName}.UPDATE"
+        ContextCompat.registerReceiver(app, object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                if (i.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1) != id) return
+                val status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+                if (status == PackageInstaller.STATUS_PENDING_USER_ACTION && !quiet) {
+                    @Suppress("DEPRECATION")
+                    i.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)?.let(activity::startActivity)
+                    return
+                }
+                app.unregisterReceiver(this)
+                if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                    installed(invoke, "ask")
+                    installer.abandonSession(id)
+                } else installed(
+                    invoke,
+                    if (status == PackageInstaller.STATUS_FAILURE_ABORTED) "cancelled"
+                    else "Android didn't install the update: ${i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}"
+                )
+            }
+        }, IntentFilter(action), ContextCompat.RECEIVER_NOT_EXPORTED)
+        installer.openSession(id).use { s ->
+            s.openWrite("Frost", 0, f.length()).use { o ->
+                f.inputStream().use { it.copyTo(o) }
+                s.fsync(o)
+            }
+            s.commit(PendingIntent.getBroadcast(app, id, Intent(action).setPackage(app.packageName), flags).intentSender)
         }
     }
 

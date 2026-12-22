@@ -97,9 +97,9 @@ The same app with a phone layout and the phone's own audio player (`frost-player
 |---|---|---|
 | Get it | `Frost-Music-Player_<version>_android-arm64.apk` on the [latest release](https://github.com/azizisnotme/frost-music-player/releases/latest) | `Frost-Music-Player_<version>_ios-unsigned.ipa` on the same page. It is **unsigned**: an iPhone refuses it until you sign it |
 | Install | Open the APK and allow *Install unknown apps* ([docs/ANDROID-TEST-BUILD.md](docs/ANDROID-TEST-BUILD.md)) | Sign it with your own Apple ID, for example through Sideloadly; with a free Apple ID it stops opening after 7 days ([docs/IOS-TEST-BUILD.md](docs/IOS-TEST-BUILD.md)) |
-| Updating | Open the newer APK; your library stays. Test builds from before 2.13 had other keys: uninstall those first | Sign and install the new IPA the same way |
+| Updating | From 2.14 on Frost updates itself. From 2.13: open the newer APK once; your library stays. Test builds from before 2.13 had other keys: uninstall those first | Sign and install the new IPA the same way |
 
-Not on phones: equalizer and visualizer (the phone's player does the decoding), playlist export, watching folders (*Find my music* reads the device's music instead), the floating player and in-app updates. What was tested, and on what, is in the two documents above.
+Not on phones: equalizer and visualizer (the phone's player does the decoding), playlist export, watching folders (*Find my music* reads the device's music instead) and the floating player. What was tested, and on what, is in the two documents above.
 
 ## Commands the UI calls
 
@@ -116,7 +116,7 @@ Original engine: `music_search`, `music_lyrics`, `audio_base`, `audio_resolve`, 
 | App | `state_get`, `state_set`, `pick_folder`, `pick_files`, `pick_save`, `reveal`, `app_info`, `cache_clear` |
 | Offline | `offline_status([id, kind, path])` (device, missing, saved, downloading, failed, none, cached or online per song, with the reason), `offline_playlist(id, on)`, `offline_keep(id, on)`, `offline_retry(ids)`, `offline_lists`, `cache_orphans(remove)` (cached audio no song uses), `net_check` |
 
-Adding a command means adding it to `generate_handler!` in `main.rs`, to `COMMANDS` in `build.rs`, and an `allow-…` line in `capabilities/default.json`.
+Adding a command means adding it to `generate_handler!` in `lib.rs`, to `COMMANDS` in `build.rs`, and an `allow-…` line in `capabilities/default.json`.
 
 ## Notes
 
@@ -235,7 +235,9 @@ A separate window (`src-tauri/src/mini.rs`) that holds no audio: it sends every 
 
 ## Releases and updates
 
-Frost updates itself from GitHub Releases with Tauri's updater. Every update is signed; the app carries the public key (`plugins.updater.pubkey` in `tauri.conf.json`) and refuses a file whose signature doesn't match. It checks a few seconds after launch (Settings › Check for updates automatically, on by default) and always asks before installing: *Install and restart*, *Later*, or *Skip this version*. The MSI installs in passive mode and starts Frost again; `%APPDATA%\app.frost.desktop` (library, playlists, settings) is never touched.
+Frost updates itself from GitHub Releases with Tauri's updater. Every update is signed; the app carries the public key (`plugins.updater.pubkey` in `tauri.conf.json`) and refuses a file whose signature doesn't match. With Settings › Update automatically (on by default) it looks a few seconds after launch and every 6 hours, downloads and verifies a new version in the background, and installs it when Frost is closed. *Check for updates* does it at once: *Install and restart*, *Later*, or *Skip this version*. The MSI installs in passive mode; `%APPDATA%\app.frost.desktop` (library, playlists, settings) is never touched.
+
+Phones ask GitHub's API for the latest release (`frost-core/src/update.rs`) and keep a download only if its size and SHA-256 match. **Android** installs it while Frost is out of sight and nothing plays; Android itself refuses an APK signed with another key, asks once to allow Frost to install apps, and before Android 12 asks each time. An **iPhone** app can't replace itself: Frost says a new version is out and opens the release page. A phone sees a release only once its APK or IPA is attached (`node dev.mjs release phones --yes`).
 
 One-time setup:
 
@@ -247,7 +249,7 @@ One-time setup:
 
 ### If a key is lost
 
-Frost trusts two keys: the main one (`plugins.updater.pubkey` in `tauri.conf.json`) and a backup (`BACKUP_PUBKEY` in `src-tauri/src/main.rs`). An update signed by either installs by itself.
+Frost trusts two keys: the main one (`plugins.updater.pubkey` in `tauri.conf.json`) and a backup (`BACKUP_PUBKEY` in `src-tauri/src/update.rs`). An update signed by either installs by itself.
 
 - **Main key lost:** put the backup key and its password into the two secrets, then release as usual. Installed copies accept it. Then generate a new pair (`cargo tauri signer generate -w ~/.tauri/frost.key`), set its public key as `pubkey` in `tauri.conf.json`, and release once more with the backup key. From then on everyone trusts the new main key and the backup again.
 - **Backup key lost:** generate a new backup pair, replace `BACKUP_PUBKEY`, and release with the main key.

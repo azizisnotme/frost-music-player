@@ -35,7 +35,8 @@ jobs:
           brew install xcodegen
 
       - name: Generate the Xcode project
-        run: tauri ios init --ci
+        # init puts Tauri's own icon there
+        run: tauri ios init --ci && cp src-tauri/icons/ios/*.png src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/
 
       - name: Give bindgen the iOS headers
         # rquickjs (used by rustypipe) generates its bindings at build time
@@ -74,7 +75,8 @@ jobs:
           brew install xcodegen
 
       - name: Generate the Xcode project
-        run: tauri ios init --ci
+        # init puts Tauri's own icon there
+        run: tauri ios init --ci && cp src-tauri/icons/ios/*.png src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/
 
       - name: Give bindgen the simulator headers
         run: echo "BINDGEN_EXTRA_CLANG_ARGS_x86_64_apple_ios=--target=x86_64-apple-ios14.0-simulator --sysroot=$(xcrun --sdk iphonesimulator --show-sdk-path)" >> "$GITHUB_ENV"

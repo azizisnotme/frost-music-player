@@ -45,7 +45,8 @@ jobs:
           echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=--target=aarch64-linux-android24 --sysroot=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot" >> "$GITHUB_ENV"
 
       - name: Generate the Android project
-        run: tauri android init --ci
+        # init puts Tauri's own icon there
+        run: tauri android init --ci && cp -r src-tauri/icons/android/. src-tauri/gen/android/app/src/main/res/
 
       - name: Build the APK
         run: tauri android build --apk --target aarch64 --ci

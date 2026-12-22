@@ -18,6 +18,7 @@ mod account;
 #[cfg(desktop)]
 mod mini;
 mod sync;
+mod update;
 #[cfg(desktop)]
 use mini::{Mini, Port};
 
@@ -1422,104 +1423,6 @@ fn media_check(path: String) -> Option<String> {
     library::playability(Path::new(&path)).err()
 }
 
-// ---------- updates (GitHub Releases, signed; see README › Releases and updates) ----------
-
-#[cfg(desktop)]
-#[derive(Serialize)]
-struct UpdateInfo {
-    version: String,
-    notes: String,
-    date: String,
-}
-
-/// The release found by the last check, kept so Install uses exactly what the user was shown.
-#[cfg(desktop)]
-#[derive(Default)]
-struct PendingUpdate(std::sync::Mutex<Option<tauri_plugin_updater::Update>>);
-
-#[cfg(desktop)]
-#[tauri::command]
-async fn update_check(
-    app: AppHandle,
-    pending: State<'_, PendingUpdate>,
-) -> Result<Option<UpdateInfo>, String> {
-    use tauri_plugin_updater::UpdaterExt;
-    let found = app.updater().map_err(err)?.check().await.map_err(err)?;
-    let info = found.as_ref().map(|u| UpdateInfo {
-        version: u.version.clone(),
-        notes: u.body.clone().unwrap_or_default(),
-        date: u.date.map(|d| d.to_string()).unwrap_or_default(),
-    });
-    *pending.0.lock().unwrap_or_else(|p| p.into_inner()) = found;
-    Ok(info)
-}
-
-/// Second trusted updater key. Its private half is kept offline, apart from the main key, so losing
-/// either one still leaves a key that installed copies accept (README › Releases and updates).
-#[cfg(desktop)]
-const BACKUP_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlFMDIxMzk3RUJCREI1RDcKUldUWHRiM3JseE1DbmdRbkFlYnRVc1BxM2tTV0gvNHZnd0pDLzJsdzFkenBRZmlxdENxSHREQXcK";
-
-#[cfg(desktop)]
-fn bad_signature(e: &tauri_plugin_updater::Error) -> bool {
-    use tauri_plugin_updater::Error as E;
-    matches!(e, E::Minisign(_) | E::SignatureUtf8(_))
-}
-
-#[cfg(desktop)]
-async fn download_install(
-    app: &AppHandle,
-    up: &tauri_plugin_updater::Update,
-) -> tauri_plugin_updater::Result<()> {
-    let h = app.clone();
-    let mut got = 0usize;
-    up.download_and_install(
-        move |n, total| {
-            got += n;
-            let _ = h.emit("update-progress", (got, total));
-        },
-        || {},
-    )
-    .await
-}
-
-/// Downloads the update with progress events, verifies its signature against the keys built into
-/// Frost (main, then backup; an unsigned or tampered file is rejected before anything runs), then
-/// hands over to the installer, which replaces the app and starts it again. User data in %APPDATA%
-/// is never touched. If neither key verifies it, the error starts with "signature:" and the UI offers
-/// the release page instead, so an install is never stranded.
-#[cfg(desktop)]
-#[tauri::command]
-async fn update_install(app: AppHandle, pending: State<'_, PendingUpdate>) -> Result<(), String> {
-    use tauri_plugin_updater::UpdaterExt;
-    let up = pending
-        .0
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .take()
-        .ok_or("no update is ready: check for updates again")?;
-    match download_install(&app, &up).await {
-        Err(e) if bad_signature(&e) => {
-            let alt = app
-                .updater_builder()
-                .pubkey(BACKUP_PUBKEY)
-                .build()
-                .map_err(err)?
-                .check()
-                .await
-                .map_err(err)?
-                .ok_or("the update is no longer offered")?;
-            download_install(&app, &alt).await.map_err(|e| {
-                if bad_signature(&e) {
-                    format!("signature: {e}")
-                } else {
-                    err(e)
-                }
-            })
-        }
-        r => r.map_err(err),
-    }
-}
-
 #[derive(Serialize)]
 struct EngineStatus {
     state: &'static str,
@@ -1680,10 +1583,10 @@ pub fn run() {
             #[cfg(desktop)]
             {
                 app.manage(Port(port));
-                app.manage(PendingUpdate::default());
                 app.manage(Mini::default());
             }
             app.manage(SourceLocks::default());
+            app.manage(update::Pending::default());
             app.manage(Arc::new(sync::SyncState::default()));
             sync::start(app.handle().clone());
 
@@ -1715,6 +1618,8 @@ pub fn run() {
             #[cfg(desktop)]
             mini::on_event(w, e);
             if w.label() == "main" && matches!(e, tauri::WindowEvent::Destroyed) {
+                #[cfg(desktop)]
+                update::quitting(w.app_handle());
                 w.app_handle().exit(0);
             }
         })
@@ -1805,10 +1710,12 @@ pub fn run() {
             engine_status,
             engine_repair,
             media_check,
+            update::update_check,
+            update::update_download,
             #[cfg(desktop)]
-            update_check,
+            update::update_install,
             #[cfg(desktop)]
-            update_install,
+            update::update_on_quit,
             audio_play,
             playback_report,
             import_report

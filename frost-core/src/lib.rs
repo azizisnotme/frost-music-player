@@ -19,6 +19,7 @@ pub mod playlist;
 pub mod search;
 pub mod spotify;
 pub mod stream;
+pub mod update;
 
 use anyhow::Result;
 use audio::{Resolver, Stream};

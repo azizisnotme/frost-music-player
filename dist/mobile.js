@@ -8,14 +8,12 @@ if (MOBILE) {
 }
 
 /** Settings that only mean something on a computer, or that need the page's audio graph. */
-const DESKTOP_ONLY = '[data-navpos], [data-panel], [data-tg="snow"], [data-num="snowK"], [data-sink], [data-tg="startMax"], [data-upd], [data-tg="autoUpdate"], [data-open="data"], [data-dl="dest"], [data-numtext="snowK"]';
+const DESKTOP_ONLY = '[data-navpos], [data-panel], [data-tg="snow"], [data-num="snowK"], [data-sink], [data-tg="startMax"], [data-open="data"], [data-dl="dest"], [data-numtext="snowK"]';
 function trimSettings(p) {
   const groups = ['[data-tg="viz"]', '[data-tg="miniEnabled"]', '[data-agroup]'];
   for (const s of groups) { const n = $(s, p); if (n) n.closest('.set-group').hidden = true; }
   $$(DESKTOP_ONLY, p).forEach(n => { const r = n.closest('.set'); if (r) r.hidden = true; });
   $$('kbd', p).forEach(k => { k.closest('p').hidden = true; });
-  // the version row stays: it is how to tell which build is installed
-  const v = $('[data-upd="check"]', p); if (v) { v.hidden = true; v.closest('.set').hidden = false; }
 }
 
 /** Closes the topmost thing that is open. False when there is nothing to close. */

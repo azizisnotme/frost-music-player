@@ -14,6 +14,7 @@ permissions = [
   "allow-device-music",
   "allow-minimize",
   "allow-bars",
+  "allow-install-update",
   "allow-register-listener",
   "allow-remove-listener",
 ]

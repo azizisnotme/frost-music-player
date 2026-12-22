@@ -20,7 +20,11 @@ Apple ID. Your Apple ID never goes to GitHub or into this repository.
 - The app stops opening after **7 days**; sign and install it again (Sideloadly can refresh it).
 - At most 3 such apps per device, and only on your own devices.
 
-## State of this build (2.13.0)
+## Updates
+Frost says when a new version is out and opens the download page; sign and install that file the same way, over the old
+one. An iPhone app outside the App Store can't replace itself.
+
+## State of this build
 The IPA is **not signed**: it can't be installed until you sign it as above.
 
 Checked in the iPhone simulator, by the `simulator` job of `ios-ipa.yml` (`tests/ios-selftest.js`): the app

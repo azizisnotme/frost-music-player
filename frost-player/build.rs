@@ -12,6 +12,7 @@ const COMMANDS: &[&str] = &[
     "device_music",
     "minimize",
     "bars",
+    "install_update",
     "register_listener",
     "remove_listener",
 ];

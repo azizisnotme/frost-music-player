@@ -118,6 +118,7 @@ function androidBuild(target, debug) {
   const a = androidEnv();
   for (const k of ['sdk', 'ndk', 'java', 'clang']) if (!a[k]) stop(`Missing for Android: ${k}. See: node dev.mjs doctor`);
   if (!has(at('src-tauri/gen/android'))) run('cargo', ['tauri', 'android', 'init', '--ci'], { env: a.env });
+  fs.cpSync(at('src-tauri/icons/android'), at('src-tauri/gen/android/app/src/main/res'), { recursive: true });   // init puts Tauri's own icon there
   run('cargo', ['tauri', 'android', 'build', '--apk', '--target', target, '--ci', ...(debug ? ['--debug'] : [])], { env: a.env });
   const kind = debug ? 'debug' : 'release', dir = at('src-tauri/gen/android/app/build/outputs/apk/universal', kind);
   return path.join(dir, fs.readdirSync(dir).find(f => f.endsWith('.apk')) || stop('no APK was made'));
