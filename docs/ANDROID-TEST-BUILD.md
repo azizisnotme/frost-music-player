@@ -13,9 +13,8 @@ A newer release installs over the older one and keeps your library. Builds from 
 first (this clears the app's data on the phone).
 
 ## Build and sign a release
-`cargo tauri android init --ci`, then `cargo tauri android build --apk --target aarch64 --ci`. Sign with
-`zipalign -P 16 4` and `apksigner`, key `~/.tauri/frost-android.jks`, password in `frost-android.password`
-beside it. **Back both up**: without them no later APK can update an installed one.
+`node dev.mjs build android` builds and signs it, with the key `~/.tauri/frost-android.jks` and the password in
+`frost-android.password` beside it. **Back both up**: without them no later APK can update an installed one.
 
 ## Tested (2.13.0)
 On an Android 15 emulator, not on a real phone. The signed release APK: install, start, the music

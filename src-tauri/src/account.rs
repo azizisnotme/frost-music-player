@@ -13,7 +13,12 @@ const SERVER_KEY: &str = "account.server";
 /// Frost's own account server. The app never shows it; `account.server` in the library state
 /// overrides it (for a self-hosted or test server).
 const DEFAULT_SERVER: &str = "https://frost-accounts.frostmusic.workers.dev";
-const KEYRING_SERVICE: &str = "Frost Music Player account";
+/// A debug build keeps its own sign-in, so trying things out never touches (or syncs) a real account.
+const KEYRING_SERVICE: &str = if cfg!(debug_assertions) {
+    "Frost Music Player account (dev)"
+} else {
+    "Frost Music Player account"
+};
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Stored {

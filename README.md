@@ -56,6 +56,7 @@ A Windows desktop music player (with early Android and iPhone test builds, see [
 | `.github/workflows/build.yml` | Windows CI: format, clippy, tests, the MSI, and a signed GitHub Release on a `v*` tag. |
 | `.github/workflows/ios-ipa.yml` | iPhone test build: an unsigned IPA on a macOS runner, on pushes to `main` or by hand. |
 | `.github/workflows/android-apk.yml` | Android test build: an arm64 APK on an Ubuntu runner, signed with a throwaway key, on pushes to `main` or by hand. |
+| `dev.mjs` | The developer commands: run, check, build, phone tools, version and release. |
 | `tests/` | `lyrics-sync.test.js` checks the karaoke maths against real word timings (`tests/data`, lyric text replaced by placeholders). `dsp.test.js` measures the audio processing (`dist/dsp.js`). `radio.test.js` checks autoplay's song identity, duplicate rules, scoring and variety (`dist/radio.js`). `net.test.js` checks the connection states and time limits, `native-audio.test.js` the phone player's page side, `artwork.test.js` the cover analysis. |
 | `dist/` | The UI, plain JS with no build step: `index.html`, `app.css`, `app.js`, `discover.js` (Discover and catalogue pages), `importer.js` (Universal import), `net.js` (connection state), `native-audio.js` and `mobile.js` (phones only), `viz.js` (visualizer drawing, shared with the mini window), `artwork.js` (cover colours and letterbox detection), `mini.html`/`mini.js` (floating mini player) and `fos-lyrics.js` (LRCMux → LRCLIB → lyrics.ovh). |
 
@@ -63,23 +64,24 @@ A Windows desktop music player (with early Android and iPhone test builds, see [
 
 Needs Rust (stable), Visual Studio Build Tools ("Desktop development with C++"), WebView2 (already on Windows 10 and 11) and Node 18+ for the frontend checks. There is no npm step: `dist/` is plain JS.
 
-```
-cargo install tauri-cli --version "~2.13" --locked
-cargo tauri dev        # run with the dev profile
-cargo test --workspace # unit tests
-node tests/lyrics-sync.test.js   # karaoke sync maths
-node tests/dsp.test.js           # volume curve, effects, equalizer, limiter, stability, speed
-node tests/radio.test.js         # autoplay: same-song detection, scoring, variety
-cargo test -p frost-core --test live_audio -- --include-ignored   # live network tests (FROST_YTDLP = path to a yt-dlp)
-cargo test -p frost-core --test live_import -- --include-ignored  # live checks of every import link provider and of matching
+All developer commands are in one file, with nothing to install. `node dev.mjs` lists them.
 
-# release MSI, signed for the updater (key and password from ~/.tauri, see Releases below)
-$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content ~/.tauri/frost.key -Raw
-$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = Get-Content ~/.tauri/frost.password -Raw
-cargo tauri build      # target/release/bundle/msi/Frost Music Player_<version>_x64_en-US.msi (+ .msi.sig)
+```
+node dev.mjs doctor               # what this computer has and lacks, and how to get it
+node dev.mjs setup                # the small Android build parts Android Studio lacks
+node dev.mjs run                  # start Frost with its own empty library and sign-in
+node dev.mjs logs                 # follow the dev copy's log (--installed: the installed Frost's)
+node dev.mjs check                # everything CI checks (--fast: without the Rust tests)
+node dev.mjs test net             # one test file; or js, rust, live (real network), or a Rust test's name
+node dev.mjs build windows        # the MSI, into release/ (signed for the updater if the key is in ~/.tauri)
+node dev.mjs build android        # the signed arm64 APK, into release/
+node dev.mjs android run          # debug build on the connected phone or an emulator; also log, shot, stop
+node dev.mjs android js "S.queue" # run code in the page of that debug build
+node dev.mjs version patch        # set the next version everywhere
+node dev.mjs release              # check that this version can be published; --yes publishes it
 ```
 
-Without the key, build with `cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'`.
+`run` uses the data folder `app.frost.desktop.dev`, and debug builds keep their sign-in apart, so an installed Frost's library and account stay untouched. Plain `cargo tauri dev` opens the **real** library.
 
 ### Runtime dependencies
 
@@ -253,7 +255,7 @@ Frost trusts two keys: the main one (`plugins.updater.pubkey` in `tauri.conf.jso
 
 Frost never installs an update it can't verify. The fallback is always the user downloading the installer from the release page themselves.
 
-To release: bump `version` in `src-tauri/tauri.conf.json` and `Cargo.toml`, commit, then `git tag v2.7.1 && git push --tags`. The workflow checks that the tag matches the version, builds and signs the MSI, writes `latest.json`, and publishes the release with all three files.
+To release: `node dev.mjs version patch` (or `minor`), commit, push, wait for CI, then `node dev.mjs release --yes`. When that is published, `node dev.mjs release phones --yes` adds the APK and the IPA. Both only check when `--yes` is left out. The workflow checks that the tag matches the version, builds and signs the MSI, writes `latest.json`, and publishes the release with all three files.
 
 ## Sizes
 
