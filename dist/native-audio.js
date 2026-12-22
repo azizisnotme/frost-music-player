@@ -41,7 +41,8 @@
     constructor(call, now = () => performance.now()) {
       super();
       this.call = call; this.now = now;
-      this.dataset = {}; this.error = null; this.seeking = false; this.ended = false;
+      this.dataset = new Proxy({}, { set: (o, k, v) => { o[k] = String(v); return true; } });   // text, as on a real element
+      this.error = null; this.seeking = false; this.ended = false;
       this.on = false; this.isPaused = true; this.pos = 0; this.at = now(); this.dur = 0; this.rate = 1; this.vol = 1; this.buffering = false;
       this.gen = 0; this.startGen = 0; this.key = ''; this.busy = 0; this.sleeping = false; this.draining = false;
     }

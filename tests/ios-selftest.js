@@ -16,8 +16,9 @@
     await say('import', ids.length === 3, `${ids.length} songs of ${found} files`);
     if (!ids.length) throw new Error('nothing to play');
     S.settings.autoplay = false;
-    playList(ids, 0, 'list');
+    playList(ids.slice(0, 2), 0, 'list');
     await say('play', await until(() => audio.currentTime > 1, 10000), st());
+    addToQueue([ids[2]]);   // must reach the player, which plays it in the background below
     audio.pause(); await wait(800); const at = audio.currentTime; await wait(1000);
     await say('pause', audio.paused && Math.abs(audio.currentTime - at) < 0.3, st());
     audio.currentTime = 12; await audio.play();
@@ -32,6 +33,10 @@
     toggleMiniX(true);
     const r = await Promise.race([invoke('music_search', { query: 'kevin macleod monkeys spinning monkeys' }).then(x => `${x.length} results`, e => String(e)), wait(15000).then(() => 'slow')]);
     await say('search', null, r);
+    // YouTube may refuse GitHub's machines, so this only informs
+    const s = await invoke('catalog_resolve', { track: { title: 'Yellow', artist: 'Coldplay', album: '', dur: 267000, isrc: '' } }).catch(e => ({ status: String(e) }));
+    if (s.track) { playList([(await remoteRow({ ...s.track, title: 'Yellow', artist: 'Coldplay', dur: 267000 })).id], 0, 'list'); await until(() => audio.currentTime > 3, 30000); }
+    await say('stream', null, s.track ? st() : s.status);
     await say('done', true, st());
   } catch (e) { await say('selftest', false, String(e && e.stack || e)); }
 })();

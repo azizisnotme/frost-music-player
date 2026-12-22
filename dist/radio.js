@@ -147,7 +147,7 @@
   globalThis.FrostRadio = api;
 
   // ------------------------------------------------------------------ the radio in the app
-  const AHEAD = 3;                          // songs kept ready after the current one
+  const AHEAD = NATIVE ? 8 : 3;             // songs kept ready after the current one; a phone may stop this page while its screen is off
   const PICK_MS = 20000, PASS_MS = 75000, ENSURE_MS = 30000, RETRY_S = [10, 30, 60, 120];
   const R = {
     seed: null,          // { title, artist, dzId, artistId, isrc, year, gain, bpm, rank, dur, genre, sub, vid }
@@ -381,7 +381,7 @@
     }, wait);
   }
 
-  /** Keeps three songs ready after the current one, found as soon as a song starts. */
+  /** Keeps a few songs ready after the current one, found as soon as a song starts. */
   function radioTick() {
     if (!radioActive() || R.busy) { if (!radioActive()) setStatus('idle'); return; }
     const t = S.tracks.get(S.queue[S.qi]); if (!t) return;
@@ -400,7 +400,7 @@
       }
       if (S.queue.length - 1 - S.qi <= 0) throw new Error(S.net ? 'no playable match yet' : 'offline, and no similar song in your library plays offline');
     })(), PASS_MS, 'Finding similar songs')
-      .then(() => { if (gen === R.gen) { R.retryN = 0; setStatus(S.queue.length - 1 > S.qi ? 'ready' : 'idle'); } })
+      .then(() => { if (gen === R.gen) { if (NATIVE) prefetchNext(); R.retryN = 0; setStatus(S.queue.length - 1 > S.qi ? 'ready' : 'idle'); } })
       .catch(e => { if (gen === R.gen) { console.warn('autoplay', e); setStatus('failed', e.message || String(e)); scheduleRetry(gen, t.id); } })
       .finally(() => { R.busy = null; if (gen !== R.gen) radioTick(); });
   }

@@ -86,6 +86,9 @@ const tickle = () => new Promise(r => setImmediate(r));
   a.apply({ ...r.state, sleepLeft: 0, playing: false, ended: true }); eq(r.log.includes('sleepdone'), true);
   a.apply({ active: false, key: '' }); eq([a.src, a.paused], ['', true]);
 
+  // like a real element's: the queue is only sent again when the ids compare equal as text
+  a.dataset.id = 7; eq(a.dataset.id, '7');
+
   // a reloaded page takes over a player that kept going
   r = rig(); Object.assign(r.state, { active: true, key: '7:3:42', playing: true, pos: 30 });
   eq(await r.a.adopt(), { gen: 7, i: 3, id: 42 }); eq([r.a.src, r.a.paused, r.a.currentTime], ['native', false, 30]);
