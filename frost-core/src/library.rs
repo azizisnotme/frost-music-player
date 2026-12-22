@@ -1405,6 +1405,27 @@ fn moved_to(tx: &rusqlite::Transaction, old: &str, fresh: &[&String]) -> Result<
     Ok(None)
 }
 
+/// The lyrics stored in the file's own tags (ID3 USLT, MP4, Vorbis comments), timed ones first.
+pub fn embedded_lyrics(path: &Path) -> Option<String> {
+    let f = lofty::read_from_path(path).ok()?;
+    let all = || {
+        f.tags().iter().flat_map(|t| {
+            [ItemKey::Lyrics, ItemKey::UnsyncLyrics]
+                .into_iter()
+                .filter_map(|k| t.get_string(k))
+        })
+    };
+    let timed = |s: &&str| {
+        s.split('[')
+            .skip(1)
+            .any(|x| x.starts_with(|c: char| c.is_ascii_digit()) && x.contains(':'))
+    };
+    all()
+        .find(timed)
+        .or_else(|| all().find(|s| !s.trim().is_empty()))
+        .map(String::from)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1741,5 +1762,30 @@ mod tests {
         assert!(
             !v.contains("aaaaaaaaaaa") && !v.contains("ccccccccccc") && v.contains("bbbbbbbbbbb")
         );
+    }
+
+    #[test]
+    fn lyrics_in_the_tags_are_found_timed_ones_first() {
+        use lofty::tag::{Tag, TagType};
+        let dir = std::env::temp_dir().join(format!("frost-lyr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.mp3");
+        std::fs::write(&p, mp3(60)).unwrap();
+        assert_eq!(embedded_lyrics(&p), None);
+        let write = |text: &str| {
+            let mut t = Tag::new(TagType::Id3v2);
+            t.insert_text(ItemKey::UnsyncLyrics, text.into());
+            t.save_to_path(&p, lofty::config::WriteOptions::default())
+                .unwrap();
+        };
+        write("[Chorus]\nplain words");
+        assert_eq!(
+            embedded_lyrics(&p).as_deref(),
+            Some("[Chorus]\nplain words")
+        );
+        write("[00:01.00] timed");
+        assert_eq!(embedded_lyrics(&p).as_deref(), Some("[00:01.00] timed"));
+        assert_eq!(embedded_lyrics(&dir.join("missing.mp3")), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

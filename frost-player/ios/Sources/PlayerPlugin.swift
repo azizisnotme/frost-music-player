@@ -1,5 +1,6 @@
 import AVFoundation
 import MediaPlayer
+import Network
 import SwiftRs
 import Tauri
 import UIKit
@@ -66,6 +67,12 @@ class PlayerPlugin: Plugin, UIDocumentPickerDelegate {
   private var failures = 0
   private var problem = ""
 
+  /// A stream stopped because the phone lost its connection: it goes on from `waitPos` when that is back.
+  private var waiting = false
+  private var waitPos = 0.0
+  private var online = true
+  private let network = NWPathMonitor()
+
   private var repeatMode = "off"
   private var speed: Float = 1
 
@@ -100,6 +107,12 @@ class PlayerPlugin: Plugin, UIDocumentPickerDelegate {
         self?.publish()
       }
     }
+    network.pathUpdateHandler = { [weak self] path in
+      guard let self = self else { return }
+      self.online = path.status == .satisfied
+      if self.online && self.waiting { self.load(at: self.waitPos) }
+    }
+    network.start(queue: .main)
     let nc = NotificationCenter.default
     nc.addObserver(
       self, selector: #selector(songEnded(_:)), name: .AVPlayerItemDidPlayToEndTime, object: nil)
@@ -178,6 +191,7 @@ class PlayerPlugin: Plugin, UIDocumentPickerDelegate {
   private func load(at pos: Double) {
     guard items.indices.contains(index) else { return }
     ended = false
+    waiting = false
     problem = ""
     lastStarted = ""
     guard let url = address(items[index].url) else {
@@ -205,7 +219,7 @@ class PlayerPlugin: Plugin, UIDocumentPickerDelegate {
     wantsPlay = true
     failures = 0
     if player.currentItem == nil || player.currentItem?.status == .failed {
-      load(at: 0)
+      load(at: waiting ? waitPos : 0)
     } else {
       if ended { player.seek(to: .zero) }
       ended = false
@@ -244,6 +258,12 @@ class PlayerPlugin: Plugin, UIDocumentPickerDelegate {
   }
 
   private func fail(_ why: String) {
+    if !online && wantsPlay && items.indices.contains(index) && items[index].url.hasPrefix("http") {
+      if !waiting { waitPos = position }
+      waiting = true
+      publish()
+      return
+    }
     if items.indices.contains(index) { failed.append(items[index].key) }
     failures += 1
     let more = failures < maxFailures && wantsPlay && repeatMode != "one"
@@ -387,7 +407,7 @@ class PlayerPlugin: Plugin, UIDocumentPickerDelegate {
       "key": has ? items[index].key : "",
       "playing": has && wantsPlay,
       "buffering": has
-        && (player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        && (waiting || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
           || (wantsPlay && player.currentItem?.status == .unknown)),
       "ended": ended,
       "pos": position,

@@ -1142,7 +1142,7 @@ async fn catalog_resolve(
 
 /// A `.lrc` (or `.txt`) next to a library file, for songs whose lyrics live on disk.
 #[tauri::command]
-fn lyrics_local(lib: State<'_, Lib>, path: String) -> Result<Option<String>, String> {
+async fn lyrics_local(lib: State<'_, Lib>, path: String) -> Result<Option<String>, String> {
     if lib.by_path(&path).map_err(err)?.is_none() {
         return Err("not a library file".into());
     }
@@ -1155,7 +1155,7 @@ fn lyrics_local(lib: State<'_, Lib>, path: String) -> Result<Option<String>, Str
             }
         }
     }
-    Ok(None)
+    Ok(frost_core::library::embedded_lyrics(Path::new(&path)))
 }
 
 #[tauri::command]

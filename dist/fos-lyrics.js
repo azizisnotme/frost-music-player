@@ -43,7 +43,7 @@ async function find(t,sig,getJSON){
     catch(e){if(sig&&sig.aborted)throw e;if(/404/.test(String(e&&e.message)))continue;break}
     const m=fromMux(j,want.concat(t.title),dur);if(m){cache.set(key,m);save(key,m);return m}}
   let limited=false;
-  const safe=async u=>{for(let k=0;k<2;k++){try{return await getJSON(u,sig,12000)}catch(e){if(sig&&sig.aborted)throw e;if(/429/.test(String(e&&e.message))){limited=true;if(k===0){await sleep(1100);continue}}return null}}return null};
+  const safe=async u=>{for(let k=0;k<2;k++){try{return await getJSON(u,sig,12000)}catch(e){if(sig&&sig.aborted)throw e;if(/429/.test(String(e&&e.message))){limited=true;if(k===0){await sleep(1100);continue}}else if(!/404/.test(String(e&&e.message)))limited=true;   /* no answer isn't "no lyrics": never remembered as such */return null}}return null};
   const cands=new Map(),take=a=>(Array.isArray(a)?a:a?[a]:[]).forEach(x=>{if(x&&x.id!=null&&(x.syncedLyrics||x.plainLyrics||x.instrumental)&&!cands.has(x.id))cands.set(x.id,x)});
   const rank=()=>[...cands.values()].map(c=>{
     const ts=Math.max(...want.map(w=>titleScore(w,c.trackName)),titleScore(t.title,c.trackName));
@@ -67,7 +67,7 @@ async function find(t,sig,getJSON){
     const j=await safe(`${OVH}/${enc(primary(ar))}/${enc(ti)}`);
     if(j&&j.lyrics&&j.lyrics.trim().length>40){out={lines:plainLines(j.lyrics),synced:false,src:'lyrics.ovh'};break}}
   if(out){cache.set(key,out);save(key,out)}else if(!limited)save(key,{nf:true});
-  else if(limited)throw Object.assign(new Error('rate limited'),{rate:true});   
+  else if(limited)throw Object.assign(new Error('lyrics services busy or unreachable'),{rate:true});   
   return out}
 function fromMux(j,wants,dur){
   const m=j&&j.meta||{},tr=j&&j.track||{};

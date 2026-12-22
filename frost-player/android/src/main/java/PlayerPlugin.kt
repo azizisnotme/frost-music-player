@@ -5,6 +5,9 @@ import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -121,6 +124,29 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity), Player.Li
     private var lastStarted = ""
     private var failures = 0
     private var error = ""
+
+    /** A stream stopped because the phone lost its connection: it goes on where it was when that is back. */
+    private var waiting = false
+    private val network by lazy { activity.applicationContext.getSystemService(ConnectivityManager::class.java) }
+    private val back = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(n: Network, c: NetworkCapabilities) {
+            if (c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) main.post {
+                if (waiting) {
+                    stopWaiting()
+                    PlaybackService.player?.prepare()
+                }
+            }
+        }
+    }
+
+    private fun online() = network.getNetworkCapabilities(network.activeNetwork)
+        ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+
+    private fun stopWaiting() {
+        if (!waiting) return
+        waiting = false
+        network.unregisterNetworkCallback(back)
+    }
 
     private var repeat = "off"
     private var speed = 1.0
@@ -345,8 +371,8 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity), Player.Li
         val has = p != null && p.mediaItemCount > 0
         o.put("active", has)
         o.put("key", if (has) p!!.currentMediaItem?.mediaId ?: "" else "")
-        o.put("playing", has && p!!.playWhenReady && p.playbackState != Player.STATE_ENDED && p.playbackState != Player.STATE_IDLE)
-        o.put("buffering", has && p!!.playbackState == Player.STATE_BUFFERING)
+        o.put("playing", has && p!!.playWhenReady && p.playbackState != Player.STATE_ENDED && (waiting || p.playbackState != Player.STATE_IDLE))
+        o.put("buffering", has && (waiting || p!!.playbackState == Player.STATE_BUFFERING))
         o.put("ended", has && p!!.playbackState == Player.STATE_ENDED)
         o.put("pos", if (has) p!!.currentPosition.coerceAtLeast(0) / 1000.0 else 0.0)
         o.put("dur", if (has && p!!.duration > 0) p.duration / 1000.0 else 0.0)
@@ -384,6 +410,7 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity), Player.Li
     }
 
     override fun onEvents(player: Player, events: Player.Events) {
+        if (player.playbackState != Player.STATE_IDLE) stopWaiting()   // another song was started meanwhile
         noteStarted()
         send()
     }
@@ -413,6 +440,14 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity), Player.Li
 
     override fun onPlayerError(e: PlaybackException) {
         val p = attached ?: return
+        val stream = PlaybackService.player?.currentMediaItem?.localConfiguration?.uri?.scheme == "http"
+        if (stream && p.playWhenReady && !online()) {
+            if (!waiting) {
+                waiting = true
+                network.registerDefaultNetworkCallback(back)
+            }
+            return
+        }
         p.currentMediaItem?.mediaId?.let { failed.add(it) }
         error = e.errorCodeName
         failures++

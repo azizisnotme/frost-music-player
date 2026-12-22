@@ -393,6 +393,8 @@ async function netChanged(state, was) {
     if ($('.note.err', view) && ['search', 'home', 'genre', 'cartist', 'calbum', 'cplaylist', 'chart'].includes(S.route.v)) rerender();
   }
   if (had !== S.net || was === 'connecting') { rerenderLists(); nativeSync(); }
+  const wait = S.waitNet;
+  if (S.net && wait) { S.waitNet = null; if (wait.token === S.loadToken && Date.now() < wait.until && S.queue[S.qi] === wait.id) load(wait.id); }
 }
 /** One line above the player while there is no connection. It blocks nothing, and once closed it stays
  *  closed until the connection has come back and been lost again. */
@@ -468,8 +470,9 @@ async function load(id, autoplay = true, startAt = 0) {
     if (needsNet(t)) {
       // offline: hop to the next song in the queue that can play, instead of failing on this one
       const j = S.queue.findIndex((q, k) => k > S.qi && !needsNet(S.tracks.get(q)));
-      toast(`“${t.title}” needs the internet, so it was skipped${j < 0 ? '. Nothing after it in the queue plays offline.' : ''}`, true);
+      toast(`“${t.title}” needs the internet${j >= 0 ? ', so it was skipped' : autoplay ? '. It starts when you’re back online.' : '. Nothing after it in the queue plays offline.'}`, true);
       if (j >= 0 && S.queue[S.qi] === id) { S.qi = j; rerenderLists(); return load(S.queue[j], autoplay, 0); }
+      if (autoplay) S.waitNet = { id, token: S.loadToken, until: Date.now() + 15 * 60000 };
       return;
     }
   }
@@ -533,11 +536,21 @@ async function load(id, autoplay = true, startAt = 0) {
   prefetchNext();
   saveQueue();
 }
-function prefetchNext() {
-  const n = S.tracks.get(S.queue[S.qi + 1]);
-  // the next song's source is settled now (a replacement search, if its upload is gone), so it starts at once
-  if (n && n.kind === 'yt' && S.audioBase && S.net && !S.avail.has(n.path)) invoke('audio_play', { vid: n.path, title: n.title, artist: n.artist || '', dur: n.dur || 0 })
-    .then(r => { setAvail(n.path, r.state); S.vids.set(n.path, r.vid); nativeSync(); fetch(`${S.audioBase}/pre?ids=${encodeURIComponent(r.vid)}`).catch(() => {}); }).catch(() => {});
+/** Settles the sources of the songs that follow (a replacement search, if an upload is gone) and readies the
+ *  next one, so it starts at once. A phone stops this page when its screen is off: it looks further ahead. */
+async function prefetchNext() {
+  const token = S.loadToken;
+  for (let k = 1; k <= (NATIVE ? 6 : 1); k++) {
+    const n = S.tracks.get(S.queue[S.qi + k]);
+    if (!n || n.kind !== 'yt' || !S.audioBase || !S.net) continue;
+    if (!S.avail.has(n.path)) {
+      const r = await invoke('audio_play', { vid: n.path, title: n.title, artist: n.artist || '', dur: n.dur || 0 }).catch(() => null);
+      if (r) { setAvail(n.path, r.state); S.vids.set(n.path, r.vid); nativeSync(); }
+      if (token !== S.loadToken) return;
+      if (!r) continue;
+    } else if (!NATIVE) continue;
+    if (k === 1) fetch(`${S.audioBase}/pre?ids=${encodeURIComponent(S.vids.get(n.path) || n.path)}`).catch(() => {});
+  }
 }
 /** Starts a new queue. mode 'song' for one song started on its own (autoplay follows it), 'list' for a collection. */
 function playList(ids, i = 0, mode = 'list') {
@@ -1301,6 +1314,7 @@ function trackMenu(x, y, id, ctx = {}) {
     '-',
     { icon: 'heart', text: t.fav ? 'Remove from Liked' : 'Like', run: () => toggleFav(id) },
   ];
+  items.push({ icon: 'lyrics', text: 'My lyrics…', run: () => editLyrics(t) });
   if (t.artist) items.push({ icon: 'user', text: 'Go to artist', run: () => go('artist', (t.album_artist || t.artist).trim().toLowerCase()) });
   if (t.album && inLib(t)) items.push({ icon: 'disc', text: 'Go to album', run: () => go('album', albumKey(t)) });
   if (t.kind === 'file' && !MOBILE) items.push({ icon: 'folder', text: 'Show in folder', run: () => invoke('reveal', { path: t.path }).catch(fail) });
@@ -1954,7 +1968,7 @@ const getJSON = async (url, signal, ms) => {
   } finally { clearTimeout(timer); }
 };
 let lyrAbort = null;
-async function fetchLyrics(t) {
+async function fetchLyrics(t, tries = 0) {
   if (lyrAbort) lyrAbort.abort();
   const key = lyrKey(t);
   S.lyr = { key, status: 'loading', data: null };
@@ -1963,44 +1977,76 @@ async function fetchLyrics(t) {
   const q = { vid: t.kind === 'yt' ? t.path : undefined, title: t.title, artist: t.artist, dur: t.dur };
   let data = null, status = 'none';
   try {
-    data = t.kind === 'file' ? await localLyrics(t) : null;
+    data = await ownLyrics(t) || (t.kind === 'file' ? await localLyrics(t) : null);
     if (!data) data = await FosLyrics.find(q, ctl.signal, getJSON);
   } catch (e) {
     if (ctl.signal.aborted) return;
-    try { data = await invoke('music_lyrics', { title: t.title, artist: t.artist, vid: q.vid || '', dur: t.dur }); } catch { status = 'err'; }
+    try { data = await invoke('music_lyrics', { title: t.title, artist: t.artist, vid: q.vid || '', dur: t.dur }); } catch { }
+    if (!data) status = 'err';   // the services didn't answer: that isn't "no lyrics"
   }
   if (S.lyr.key !== key) return;
   if (data && data.instrumental) status = 'inst';
   else if (data && data.lines && data.lines.length) status = 'ok';
   S.lyr = { key, status, data };
   rerenderLyrics();
+  if (status === 'err' && tries < 3) setTimeout(() => { if (S.lyr.key === key && S.lyr.status === 'err' && S.net) fetchLyrics(t, tries + 1); }, 15000 * (tries + 1));
 }
-/** An .lrc or .txt with the same name as the audio file. */
-async function localLyrics(t) {
-  const raw = await invoke('lyrics_local', { path: t.path }).catch(() => null);
+/** Lyrics as text, timed (.lrc) or plain, in the player's form. */
+function textLyrics(raw, src) {
   if (!raw || !raw.trim()) return null;
   const timed = FosLyrics.parseLRC(raw).filter(l => l.tx || l.t > 0);
-  if (timed.length > 2) return { lines: timed, synced: true, src: 'a local .lrc file' };
+  if (timed.length > 2) return { lines: timed, synced: true, src };
   const lines = raw.split(/\r?\n/).map(x => x.replace(/\[[^\]]*\]/g, '').trim()).filter((x, i, a) => x || (a[i - 1] && a[i - 1].trim())).map(tx => ({ t: 0, tx }));
-  return lines.length ? { lines, synced: false, src: 'a local lyrics file' } : null;
+  return lines.length ? { lines, synced: false, src } : null;
+}
+const ownKey = t => `lyrics:${t.id}`;
+const ownLyrics = async t => textLyrics(await invoke('state_get', { key: ownKey(t) }).catch(() => null), 'you');
+/** Paste lyrics or open an .lrc or .txt file; they win over every other source for this song. */
+async function editLyrics(t) {
+  const had = await invoke('state_get', { key: ownKey(t) }).catch(() => null) || '';
+  const text = await modal(`<h3>Your lyrics</h3><p>For “${esc(t.title)}”. Paste the words, or open a .lrc or .txt file. With [mm:ss] times they follow the song.</p>
+    <textarea class="field own-lyrics" rows="10" spellcheck="false" aria-label="Lyrics" placeholder="[00:12.50] First line">${esc(had)}</textarea><input type="file" hidden>
+    <div class="btns"><button class="btn" data-file>Open file</button>${had ? '<button class="btn danger" data-del>Remove</button>' : ''}<button class="btn" data-x>Cancel</button><button class="btn primary" data-ok>Save</button></div>`, (m, done) => {
+    const box = $('textarea', m), file = $('input', m);
+    $('[data-file]', m).onclick = () => file.click();
+    file.onchange = async () => {
+      const f = file.files[0]; file.value = '';
+      if (!f) return;
+      const s = f.size < 512 * 1024 ? await f.text().catch(() => '') : '';
+      if (textLyrics(s, '') && !s.includes('\0')) box.value = s; else toast('That file has no lyrics Frost can read', true);
+    };
+    $('[data-ok]', m).onclick = () => done(box.value.trim());
+    $('[data-x]', m).onclick = () => done(null);
+    if (had) $('[data-del]', m).onclick = () => done('');
+  });
+  if (text == null || text === had) return;
+  try { await invoke('state_set', { key: ownKey(t), value: text }); } catch (e) { return fail(e); }
+  toast(text ? 'Lyrics saved' : 'Your lyrics were removed');
+  if (cur() && cur().id === t.id) fetchLyrics(cur());
+}
+/** An .lrc or .txt with the same name as the audio file, else the lyrics stored inside it. */
+async function localLyrics(t) {
+  const raw = await invoke('lyrics_local', { path: t.path }).catch(() => null);
+  return textLyrics(raw, 'your music files');
 }
 function lyricsHTML() {
   const t = cur(), L = S.lyr;
   if (!t) return emptyState('lyrics', 'Nothing playing', 'Lyrics show up here, in sync with the music when the source has timings.');
   if (L.key !== lyrKey(t) || L.status === 'loading') return `<div class="lyrics">${[70, 50, 85, 60, 40].map(w => `<div class="skeleton" style="height:28px;width:${w}%;margin-bottom:22px"></div>`).join('')}</div>`;
   if (L.status === 'inst') return emptyState('music', 'Instrumental', 'This one has no words. Enjoy the music.');
-  if (L.status !== 'ok') return emptyState('lyrics', L.status === 'err' ? 'Lyrics are unavailable right now' : 'No lyrics found', L.status === 'err' ? 'The lyrics services could not be reached. Try again later.' : `None of the lyrics sources has “${t.title}”.`, `<button class="btn" data-ly="retry">${icon('refresh')}Try again</button>`);
+  if (L.status !== 'ok') return emptyState('lyrics', L.status === 'err' ? 'Lyrics are unavailable right now' : 'No lyrics found', L.status === 'err' ? 'The lyrics services could not be reached. Try again later.' : `None of the lyrics sources has “${t.title}”.`, `<button class="btn" data-ly="retry">${icon('refresh')}Try again</button><button class="btn" data-ly="own">${icon('plus')}Add lyrics</button>`);
   const d = L.data;
   const lines = d.lines.map((l, i) => {
     const inner = l.w ? l.w.map((w, k) => `<span class="w" data-k="${k}">${esc(w.tx)}</span>`).join('') : esc(l.tx || '♪');
     return `<p class="ln${l.w ? ' wl' : ''}" data-i="${i}">${inner}</p>`;
   }).join('');
-  return `<div class="lyrics ${hasWords(d) ? 'synced' : 'plain'}">${lines}<div class="credit">Lyrics from ${esc(d.src)}${d.synced ? ' · synced' : ''}</div></div>${d.synced ? `<button class="follow" data-ly="follow" hidden>${icon('lyrics')}Back to the current line</button>` : ''}`;
+  return `<div class="lyrics ${hasWords(d) ? 'synced' : 'plain'}">${lines}<div class="credit">Lyrics from ${esc(d.src)}${d.synced ? ' · synced' : ''} · <button class="linkish" data-ly="own">${d.src === 'you' ? 'Edit' : 'Use my own'}</button></div></div>${d.synced ? `<button class="follow" data-ly="follow" hidden>${icon('lyrics')}Back to the current line</button>` : ''}`;
 }
 function wireLyrics(box) {
   box.classList.add('lyr-box');
   box.addEventListener('click', e => {
     if (e.target.closest('[data-ly="retry"]')) { const t = cur(); if (t) { try { localStorage.removeItem('fos-lyr2'); } catch { } fetchLyrics(t); } }
+    if (e.target.closest('[data-ly="own"]')) { if (cur()) editLyrics(cur()); return; }
     if (e.target.closest('[data-ly="follow"]')) { userScrolledAt = 0; lastLine = -1; return; }
     const ln = e.target.closest('.lyrics.synced .ln');
     if (ln && S.lyr.data) { const l = S.lyr.data.lines[Number(ln.dataset.i)]; if (l && audio.src) { audio.currentTime = l.t; userScrolledAt = 0; lastLine = -1; } }

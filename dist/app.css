@@ -1560,6 +1560,7 @@ canvas.viz.preview.tall { height: 280px; }
 .acct-hint:empty { display: none; }
 .linkish { background: none; border: 0; color: var(--accent); font-weight: 600; font-size: 13px; padding: 4px; align-self: center; cursor: pointer; }
 .linkish:hover { text-decoration: underline; }
+textarea.own-lyrics { width: 100%; height: auto; min-height: 180px; padding: 10px 12px; resize: vertical; font: 14px/1.5 var(--font); }
 .acct-code { font-size: 22px; font-weight: 700; text-align: center; padding: 18px 12px; border-radius: 14px; background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 12%, transparent), color-mix(in srgb, var(--accent-2) 12%, transparent)); border: 1px solid var(--line-2); user-select: all; word-break: break-all; letter-spacing: 1.5px; }
 .acct-check { display: flex; gap: 10px; align-items: center; font-size: 13.5px; cursor: pointer; }
 .acct-check input { width: 18px; height: 18px; accent-color: var(--accent); }
@@ -1676,6 +1677,8 @@ canvas.viz.preview.tall { height: 280px; }
 :root.mobile .card:hover { transform: none; }
 :root.mobile .shelf { grid-auto-columns: 142px; gap: 12px; margin-right: -16px; padding-right: 16px; scrollbar-width: none; }
 :root.mobile .shelf::-webkit-scrollbar { display: none; }
+:root.mobile :is(#view, .lp-scroll, .lf-scroll, .np-lyrics) { scrollbar-width: none; }
+:root.mobile :is(#view, .lp-scroll, .lf-scroll, .np-lyrics)::-webkit-scrollbar { display: none; }
 
 /* pages */
 :root.mobile .hero { flex-direction: column; align-items: center; text-align: center; gap: 16px; padding: 18px 14px; }
