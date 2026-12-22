@@ -33,10 +33,25 @@
     toggleMiniX(true);
     const r = await Promise.race([invoke('music_search', { query: 'kevin macleod monkeys spinning monkeys' }).then(x => `${x.length} results`, e => String(e)), wait(15000).then(() => 'slow')]);
     await say('search', null, r);
+    // a fragmented MP4 like YouTube's, from Frost's own server: plays, knows its length, ends in time
+    const player = (cmd, args) => invoke(`plugin:frost-player|${cmd}`, args), look = () => player('state', { peek: true });
+    const native = async (f, ms) => { let s; for (const end = Date.now() + ms; Date.now() < end; await wait(300)) { s = await look(); if (f(s)) return [true, s]; } return [false, s]; };
+    const brief = s => JSON.stringify({ pos: s.pos, dur: s.dur, playing: s.playing, buffering: s.buffering, ended: s.ended, error: s.error });
+    await player('set_queue', { items: [{ key: '9999:0:1', url: `${S.audioBase}/frosttest01`, title: 'Stream tone', artist: '', album: '', art: '' }], index: 0, pos: 0, play: true });
+    let [ok, s] = await native(x => x.pos > 2, 20000);
+    await say('stream-plays', ok, brief(s));
+    await say('stream-length', Math.abs(s.dur - 20) < 1, brief(s));
+    await player('seek', { pos: 16 });
+    [ok, s] = await native(x => x.ended, 12000);
+    await say('stream-ends', ok, brief(s));
     // YouTube may refuse GitHub's machines, so this only informs
-    const s = await invoke('catalog_resolve', { track: { title: 'Yellow', artist: 'Coldplay', album: '', dur: 267000, isrc: '' } }).catch(e => ({ status: String(e) }));
-    if (s.track) { playList([(await remoteRow({ ...s.track, title: 'Yellow', artist: 'Coldplay', dur: 267000 })).id], 0, 'list'); await until(() => audio.currentTime > 3, 30000); }
-    await say('stream', null, s.track ? st() : s.status);
+    const m = await invoke('catalog_resolve', { track: { title: 'Yellow', artist: 'Coldplay', album: '', dur: 267000, isrc: '' } }).catch(e => ({ status: String(e) }));
+    const r = m.track ? await invoke('audio_play', { vid: m.track.vid, title: 'Yellow', artist: 'Coldplay', dur: 267000 }).then(x => x.state, String) : m.status;
+    if (m.track) {
+      await player('set_queue', { items: [{ key: '9999:0:2', url: `${S.audioBase}/${m.track.vid}`, title: 'Yellow', artist: 'Coldplay', album: '', art: '' }], index: 0, pos: 0, play: true });
+      [ok, s] = await native(x => x.pos > 3 || x.error, 30000);
+    }
+    await say('youtube', null, `${r} ${brief(s)}`);
     await say('done', true, st());
   } catch (e) { await say('selftest', false, String(e && e.stack || e)); }
 })();

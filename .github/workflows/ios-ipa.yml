@@ -110,6 +110,10 @@ jobs:
                   w.setparams((1, 2, 22050, 0, "NONE", ""))
                   w.writeframes(b"".join(struct.pack("<h", int(6000 * math.sin(n * i / 16))) for n in range(22050 * secs)))
           PY
+          # a song in the stream cache, laid out like YouTube's: Frost's own server plays it without asking YouTube
+          CACHE="$HOME_DIR/Library/Application Support/$ID/audio"; mkdir -p "$CACHE"
+          cp tests/stream-tone.m4a "$CACHE/frosttest01.m4a"
+          printf '2\t%s\taudio/mp4\t20.0' "$(stat -f %z tests/stream-tone.m4a)" > "$CACHE/frosttest01.ok"
           state() { DB=$(find "$HOME_DIR" -name frost-library.sqlite | head -1); [ -n "$DB" ] && sqlite3 "$DB" "select v from state where k='selftest'" || true; }
           until_line() { for _ in $(seq 1 60); do state | grep -qE "$1" && return; sleep 2; done; }
           xcrun simctl launch "$UDID" $ID
@@ -121,6 +125,7 @@ jobs:
           until_line '^(done|selftest)='
           xcrun simctl io "$UDID" screenshot shots/player.png
           state | tee shots/selftest.txt
+          cp "$HOME_DIR/Library/Application Support/$ID/frost-debug.log" shots/ || true
           xcrun simctl spawn "$UDID" log show --last 5m --style compact --predicate 'process CONTAINS[c] "frost"' > shots/app.log || true
           xcrun simctl spawn "$UDID" launchctl list | grep $ID
           grep -q '^done=ok' shots/selftest.txt && ! grep -q '=FAIL' shots/selftest.txt

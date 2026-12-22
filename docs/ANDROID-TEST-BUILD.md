@@ -21,7 +21,8 @@ beside it. **Back both up**: without them no later APK can update an installed o
 On an Android 15 emulator, not on a real phone. The signed release APK: install, start, the music
 permission, *Find my music*, playback, the next song with the screen off, media keys. A debug build of the same
 code: sign-up, sign-in, sign-out, wrong password, a session ended by the server, a server that answers with
-errors; starting offline, dismissing the notice, reconnecting; streaming, search and lyrics; adding your own lyrics; a stream that waits for lost signal with the screen off and goes on by itself; an incoming call;
+errors; starting offline, dismissing the notice, reconnecting; streaming, search and lyrics; adding your own lyrics; a stream that waits for lost signal with the
+screen off and goes on by itself; autoplay finding songs after more than six minutes with the screen off; an incoming call;
 rotation, tablet size, light theme, the Back button; removing the app from recents; the page reloading while
 music plays; queue edits, repeat, sleep at the end of the song.
 

@@ -28,4 +28,6 @@ starts and fills the screen; songs in Frost's Files folder are found and added; 
 song starts by itself, also while another app is in front; search finds songs online.
 
 Not checked: a real iPhone or iPad, the lock screen and Control Center, headphones, Bluetooth, AirPlay, calls,
-streaming a song on iOS, and going on by itself after lost signal. There is no equalizer or visualizer on phones.
+streaming a song on iOS, and going on by itself after lost signal. There is no equalizer or visualizer on phones. iOS stops
+Frost's page while another app is in front, so autoplay may end after the 15 songs it lines up in advance;
+playlists and albums are not affected.

@@ -2479,6 +2479,7 @@ function runSearch(q) {
   q = q.trim(); if (!q) return;
   const same = S.route.v === 'search' && S.searchQ === q;
   S.searchQ = q; addHistory(q); $('#q').value = q; closeSuggest();
+  if (MOBILE) document.activeElement?.blur();   // the keyboard would cover the results
   if (!same) go('search');   // the same query again: results are already on screen (and cached)
 }
 /** Re-render search results when an answer arrives, but only if it is still the query on screen. */
