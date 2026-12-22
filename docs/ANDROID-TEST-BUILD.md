@@ -1,24 +1,33 @@
-# Frost on Android: test build
+# Frost on Android
 
-GitHub builds an arm64 APK (almost every Android phone from the last eight years) and signs it with a
-throwaway key. No Google account or Play Console is involved.
-
-## Build
-1. GitHub → Actions → **Android test build (APK)** → Run workflow (it also runs on every push to `main`).
-2. When it finishes, download the artifact **frost-android-test** (a zip holding the `.apk`).
+The release APK is on the [releases page](https://github.com/azizisnotme/frost-music-player/releases/latest): arm64
+(almost every phone from the last eight years), signed with Frost's own key. No Google account is involved.
 
 ## Install
-1. Copy the `.apk` to the phone (USB, cloud drive, or a message to yourself) and open it.
+1. Open the `.apk` on the phone.
 2. Allow **Install unknown apps** for the app you opened it with when Android asks.
 3. Play Protect may warn about an unknown developer: More details → Install anyway.
 
-Each build is signed with a new throwaway key, so to install a newer test build, uninstall the old
-one first (this clears the app's data on the phone). A permanent signing key, kept as a GitHub secret,
-removes that step; it is needed anyway before publishing.
+A newer release installs over the older one and keeps your library. Builds from before 2.13, and the
+**frost-android-test** artifact that Actions makes on every push, have throwaway keys: uninstall those
+first (this clears the app's data on the phone).
 
-## What works in this build
-This is the desktop interface packaged for Android, to prove the build path. It is not the phone
-version yet (Phase 4): the layout is the desktop one, music may stop when the screen is off or the
-app is in the background (no media notification yet), sign-in doesn't survive closing the app (no
-Android credential store yet), and YouTube streaming can't run on Android. In-app updates, the
-floating player and window controls are left out on phones.
+## Build and sign a release
+`cargo tauri android init --ci`, then `cargo tauri android build --apk --target aarch64 --ci`. Sign with
+`zipalign -P 16 4` and `apksigner`, key `~/.tauri/frost-android.jks`, password in `frost-android.password`
+beside it. **Back both up**: without them no later APK can update an installed one.
+
+## Tested (2.13.0)
+On an Android 15 emulator, not on a real phone. The signed release APK: install, start, the music
+permission, *Find my music*, playback, the next song with the screen off, media keys. A debug build of the same
+code: sign-up, sign-in, sign-out, wrong password, a session ended by the server, a server that answers with
+errors; starting offline, dismissing the notice, reconnecting; streaming, search and lyrics; an incoming call;
+rotation, tablet size, light theme, the Back button; removing the app from recents; the page reloading while
+music plays; queue edits, repeat, sleep at the end of the song.
+
+Not tested: a real phone, Bluetooth hardware, Android 7 to 14, battery use over hours.
+
+## Known limits
+- No equalizer, visualizer, playlist export, folder watching, floating player or in-app updates.
+- The sign-in token is in the app's private storage, left out of backups, but not encrypted with the Keystore.
+- Streaming depends on YouTube's current behaviour and can need an app update when that changes.

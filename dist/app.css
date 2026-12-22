@@ -1710,6 +1710,8 @@ canvas.viz.preview.tall { height: 280px; }
 :root.mobile .toolbar .seg > button, :root.mobile #lib-tools > * { flex: none; }
 :root.mobile #lib-tools { margin-top: 10px; }
 
+:root.mobile :is(.seg, .chips, #lib-tools)::-webkit-scrollbar { display: none; }
+:root.mobile [data-pl="export"] { display: none; }   /* a phone's save dialog gives an address, not a file path */
 :root.mobile .explore-hero { padding: 16px; }
 :root.mobile .xh-search { display: none; }   /* the search box is right above it */
 :root.mobile .search-filters { gap: 10px; }

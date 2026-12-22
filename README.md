@@ -51,12 +51,13 @@ A Windows desktop music player (with early Android and iPhone test builds, see [
 |---|---|
 | `frost-core/` | The engine. `search`, `audio`, `stream`, `blob`, `lyrics`: YouTube search, audio resolve, local stream relay and lyrics (unchanged from the original backend). `library`: SQLite library, folder scanning (tags and cover art through `lofty`), playlists, play stats, favorites, UI state. `playlist`: M3U/M3U8/PLS/Frost JSON parse and write. `download`: Internet Archive search and the download manager. `import`: format detection, link providers and track matching for Universal import. `catalog`: cached, host-restricted access to Deezer's public API and Apple's RSS charts. |
 | `src-tauri/` | The app shell. Opens the frameless window, serves `dist/`, exposes the commands below. `src/lib.rs` holds the app (`run()`), which phones load as a library; `src/main.rs` only calls it. |
+| `frost-player/` | Tauri plugin with the phones' player: `android/` (Kotlin, Media3 service), `ios/` (Swift, AVPlayer). It holds a window of the queue, because a phone stops the page when the screen is off. |
 | `src-tauri/wix/main.wxs` | Tauri's stock MSI template with one change: a per-user install (no admin prompt). |
 | `.github/workflows/build.yml` | Windows CI: format, clippy, tests, the MSI, and a signed GitHub Release on a `v*` tag. |
 | `.github/workflows/ios-ipa.yml` | iPhone test build: an unsigned IPA on a macOS runner, on pushes to `main` or by hand. |
 | `.github/workflows/android-apk.yml` | Android test build: an arm64 APK on an Ubuntu runner, signed with a throwaway key, on pushes to `main` or by hand. |
-| `tests/` | `lyrics-sync.test.js` checks the karaoke maths against real word timings (`tests/data`, lyric text replaced by placeholders). `dsp.test.js` measures the audio processing (`dist/dsp.js`). `radio.test.js` checks autoplay's song identity, duplicate rules, scoring and variety (`dist/radio.js`). |
-| `dist/` | The UI, plain JS with no build step: `index.html`, `app.css`, `app.js`, `discover.js` (Discover and catalogue pages), `importer.js` (Universal import), `viz.js` (visualizer drawing, shared with the mini window), `artwork.js` (cover colours and letterbox detection), `mini.html`/`mini.js` (floating mini player) and `fos-lyrics.js` (LRCMux → LRCLIB → lyrics.ovh). |
+| `tests/` | `lyrics-sync.test.js` checks the karaoke maths against real word timings (`tests/data`, lyric text replaced by placeholders). `dsp.test.js` measures the audio processing (`dist/dsp.js`). `radio.test.js` checks autoplay's song identity, duplicate rules, scoring and variety (`dist/radio.js`). `net.test.js` checks the connection states and time limits, `native-audio.test.js` the phone player's page side, `artwork.test.js` the cover analysis. |
+| `dist/` | The UI, plain JS with no build step: `index.html`, `app.css`, `app.js`, `discover.js` (Discover and catalogue pages), `importer.js` (Universal import), `net.js` (connection state), `native-audio.js` and `mobile.js` (phones only), `viz.js` (visualizer drawing, shared with the mini window), `artwork.js` (cover colours and letterbox detection), `mini.html`/`mini.js` (floating mini player) and `fos-lyrics.js` (LRCMux → LRCLIB → lyrics.ovh). |
 
 ## Build on Windows
 
@@ -86,17 +87,17 @@ None for the user to install. WebView2 ships with Windows 10 and 11 (the install
 
 The MSI installs per-user (no admin prompt) to `%LOCALAPPDATA%\Frost Music Player`. User data lives in `%APPDATA%\app.frost.desktop`: `frost-library.sqlite` (library, playlists, settings, queue, download history), `frost-cache.sqlite` (search and lyrics cache), `art/` (extracted covers), `audio/` (streamed-audio cache).
 
-## Phones (test builds)
+## Phones
 
-Early builds that prove Frost builds and installs on phones. They are the desktop interface on a phone, not the phone version yet, and neither has been tested on a real device.
+The same app with a phone layout and the phone's own audio player (`frost-player/`: Media3 on Android, AVPlayer on iOS). Music goes on with the screen off, with lock-screen, notification and headset controls, and pauses for calls.
 
-| | Android | iPhone |
+| | Android 7+ (arm64) | iPhone and iPad |
 |---|---|---|
-| Get it | [Pre-release `android-test-2`](https://github.com/azizisnotme/frost-music-player/releases/tag/android-test-2), or the newest **frost-android-test** artifact under Actions › Android test build (APK) | The newest **frost-ios-unsigned** artifact under Actions › iOS test build (unsigned IPA) |
-| Install | Open the APK on the phone and allow *Install unknown apps* ([docs/ANDROID-TEST-BUILD.md](docs/ANDROID-TEST-BUILD.md)) | Sign and install from Windows with your own Apple ID through Sideloadly; it stops opening after 7 days with a free Apple ID ([docs/IOS-TEST-BUILD.md](docs/IOS-TEST-BUILD.md)) |
-| Updating | Uninstall the old test build first (each build has a new throwaway key) | Install the new IPA the same way |
+| Get it | `Frost-Music-Player_<version>_android-arm64.apk` on the [latest release](https://github.com/azizisnotme/frost-music-player/releases/latest) | `Frost-Music-Player_<version>_ios-unsigned.ipa` on the same page. It is **unsigned**: an iPhone refuses it until you sign it |
+| Install | Open the APK and allow *Install unknown apps* ([docs/ANDROID-TEST-BUILD.md](docs/ANDROID-TEST-BUILD.md)) | Sign it with your own Apple ID, for example through Sideloadly; with a free Apple ID it stops opening after 7 days ([docs/IOS-TEST-BUILD.md](docs/IOS-TEST-BUILD.md)) |
+| Updating | Open the newer APK; your library stays. Test builds from before 2.13 had other keys: uninstall those first | Sign and install the new IPA the same way |
 
-What doesn't work on phones yet: the layout is the desktop one; music may stop when the screen is off or the app is in the background, with no lock-screen or notification controls; YouTube search and playback use a built-in client (rustypipe) because yt-dlp has no phone version, and that path hasn't been tried on a real phone yet; Add folder says to use Add files instead. In-app updates, the floating player and the window buttons are desktop only.
+Not on phones: equalizer and visualizer (the phone's player does the decoding), playlist export, watching folders (*Find my music* reads the device's music instead), the floating player and in-app updates. What was tested, and on what, is in the two documents above.
 
 ## Commands the UI calls
 
@@ -178,7 +179,7 @@ There is no account sign-in: none of these services lets a desktop app read play
 - **Keep offline** on a single streamed song does the same, independently of playlists.
 - **Ownership.** An offline copy belongs to the playlists marked offline that contain the song, and to a single-song *Keep offline* (tables `offline_files` and `offline_owners`). Removing the song from a playlist, deleting the playlist, turning offline off or removing the song from the library drops that claim in the same database transaction. The copy is deleted only when no claim is left, and only if it is inside `offline/`. Your own files and Archive downloads are never touched. Removing a song also deletes its stream-cache audio when no other song uses that upload.
 - **Covers offline.** A streamed song's cover is saved to `art/yt-<id>.jpg` when the song is added (and at startup for older ones), from the YouTube, Deezer, Apple or Archive image hosts only; a cover from any other host is replaced by YouTube's own for that video. Offline, a cover that was never saved is hidden instead of showing a broken image.
-- **Offline playback.** Frost decides it is offline when Windows reports no network or a 4 s request to the catalogue host fails, and checks again every 30 s. Offline, it plays files, offline copies, and whatever is still in the stream cache. It skips songs that need the internet and says so. Autoplay picks only songs that play offline.
+- **Offline playback.** One connection state (`dist/net.js`) covers the whole app: online, connecting, offline, reconnecting or failed. Frost is offline when the system reports no network or none of three hosts answers in 5 s, and it checks again by itself. A strip that can be dismissed says so; nothing covers the app, and every network command has a time limit. Offline, it plays files, offline copies, and whatever is still in the stream cache. It skips songs that need the internet and says so. Autoplay picks only songs that play offline.
 - **Tested** with Frost's network blocked: a dead proxy for WebView2, Frost's HTTP client and yt-dlp. The PC's adapter stayed connected, because this machine's tools need it. The mixed playlist had a local file, an Archive download, "Monkeys Spinning Monkeys" (streamed from YouTube, with a CC BY-ND 4.0 copy found at 100%), "Numb" (no authorized copy, in the stream cache) and "Tough" (no authorized copy, not cached). The file, the download and the licensed copy played; "Numb" played from the cache while labelled *Needs internet*; "Tough" was skipped. With the song in two offline playlists, removing it from one kept the copy and removing it from the other deleted it. Deleting both playlists while the song was kept on its own also kept it, and releasing it deleted the copy. Neither file was ever touched.
 
 ## Playing a song vs playing a collection

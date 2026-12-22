@@ -1,0 +1,32 @@
+// Added to the page only by the simulator job in ios-ipa.yml, never shipped: drives the real iOS player
+// and leaves one "name=ok|FAIL detail" line per check in the library's state table.
+(async () => {
+  const wait = ms => new Promise(r => setTimeout(r, ms)), out = [];
+  const say = async (name, ok, detail) => { out.push(`${name}=${ok === null ? 'info' : ok ? 'ok' : 'FAIL'} ${detail}`); await invoke('state_set', { key: 'selftest', value: out.join('\n') }); };
+  const st = () => `${cur()?.title} qi${S.qi} ${audio.paused ? 'paused' : 'playing'} @${audio.currentTime.toFixed(1)}/${(audio.duration || 0).toFixed(1)}`;
+  const until = async (f, ms) => { for (const end = Date.now() + ms; Date.now() < end;) { if (f()) return true; await wait(200); } return !!f(); };
+  try {
+    await until(() => S.info && !document.querySelector('#boot'), 20000);
+    await say('start', NATIVE && MOBILE, `${await T.app.getVersion()} ${document.documentElement.className} overflow ${document.documentElement.scrollWidth - innerWidth}`);
+    await addDeviceMusic(false);
+    const ids = S.all.filter(t => t.kind === 'file').sort((a, b) => a.path.localeCompare(b.path)).map(t => t.id);
+    await say('import', ids.length === 3, `${ids.length} songs`);
+    S.settings.autoplay = false;
+    playList(ids, 0, 'list');
+    await say('play', await until(() => audio.currentTime > 1, 10000), st());
+    audio.pause(); await wait(800); const at = audio.currentTime; await wait(1000);
+    await say('pause', audio.paused && Math.abs(audio.currentTime - at) < 0.3, st());
+    audio.currentTime = 12; await audio.play(); await wait(1500);
+    await say('seek', audio.currentTime > 12 && audio.currentTime < 15, st());
+    await say('auto-advance', await until(() => S.qi === 1 && audio.currentTime > 0.5, 12000), st());
+    const shown = () => new Promise(r => document.addEventListener('visibilitychange', () => { if (!document.hidden) r(); }));
+    audio.currentTime = 10;
+    await say('ready-for-background', null, st());
+    await shown(); await wait(1500);
+    await say('background', S.qi === 2 && !audio.paused && audio.currentTime > 3, st());
+    toggleMiniX(true);
+    const r = await Promise.race([invoke('music_search', { query: 'kevin macleod monkeys spinning monkeys' }).then(x => `${x.length} results`, e => String(e)), wait(15000).then(() => 'slow')]);
+    await say('search', null, r);
+    await say('done', true, st());
+  } catch (e) { await say('selftest', false, String(e && e.stack || e)); }
+})();

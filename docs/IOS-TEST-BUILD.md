@@ -20,8 +20,5 @@ Apple ID. Your Apple ID never goes to GitHub or into this repository.
 - The app stops opening after **7 days**; sign and install it again (Sideloadly can refresh it).
 - At most 3 such apps per device, and only on your own devices.
 
-## What works in this build
-This is the desktop interface packaged for iPhone, to prove the build and signing path. It is not the
-phone version yet (Phase 5): music stops when the screen locks, there are no lock-screen controls,
-the layout is the desktop one, and YouTube streaming can't run on iOS. Updating in-app, the
-floating player and window controls are left out on phones.
+## State of this build (2.13.0)
+@@IOS@@

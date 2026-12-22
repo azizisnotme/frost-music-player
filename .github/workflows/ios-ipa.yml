@@ -79,24 +79,51 @@ jobs:
       - name: Give bindgen the simulator headers
         run: echo "BINDGEN_EXTRA_CLANG_ARGS_x86_64_apple_ios=--target=x86_64-apple-ios14.0-simulator --sysroot=$(xcrun --sdk iphonesimulator --show-sdk-path)" >> "$GITHUB_ENV"
 
+      - name: Add the self-test to this copy of the page
+        run: |
+          cp tests/ios-selftest.js dist/
+          sed -i '' 's#<script>init();</script>#<script>init();</script><script src="ios-selftest.js"></script>#' dist/index.html
+          grep -q ios-selftest dist/index.html
+
       - name: Build for the simulator
-        run: tauri ios build --debug --target x86_64 --ci
+        # after the build, Tauri also archives for a device, which needs a signing team: only that may fail
+        run: |
+          tauri ios build --debug --target x86_64 --ci 2>&1 | tee build.log || true
+          grep -q 'BUILD SUCCEEDED' build.log
 
       - name: Run it
         run: |
           set -e
           mkdir -p shots
-          APP=$(find src-tauri/gen/apple/build ~/Library/Developer/Xcode/DerivedData -name '*.app' -type d 2>/dev/null | grep -v Index | head -1)
+          APP=$(find ~/Library/Developer/Xcode/DerivedData -path '*Products/debug-iphonesimulator/*.app' -type d -prune | head -1)
           echo "app: $APP"
+          ID=app.frost.desktop
           UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print(next(d['udid'] for r,l in json.load(sys.stdin)['devices'].items() if 'iOS' in r for d in l if 'iPhone' in d['name']))")
           xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
-          xcrun simctl launch "$UDID" app.frost.desktop
-          sleep 40
+          HOME_DIR=$(xcrun simctl get_app_container "$UDID" $ID data)
+          python3 - "$HOME_DIR/Documents" <<'PY'
+          import math, os, struct, sys, wave
+          os.makedirs(sys.argv[1], exist_ok=True)
+          for i, secs in enumerate((20, 20, 60), 1):
+              with wave.open(f"{sys.argv[1]}/{i} Test tone.wav", "wb") as w:
+                  w.setparams((1, 2, 22050, 0, "NONE", ""))
+                  w.writeframes(b"".join(struct.pack("<h", int(6000 * math.sin(n * i / 16))) for n in range(22050 * secs)))
+          PY
+          state() { DB=$(find "$HOME_DIR" -name frost-library.sqlite | head -1); [ -n "$DB" ] && sqlite3 "$DB" "select v from state where k='selftest'" || true; }
+          until_line() { for _ in $(seq 1 60); do state | grep -qE "$1" && return; sleep 2; done; }
+          xcrun simctl launch "$UDID" $ID
+          until_line '^(ready-for-background|selftest)='
           xcrun simctl io "$UDID" screenshot shots/home.png
-          xcrun simctl spawn "$UDID" log show --last 2m --style compact --predicate 'process CONTAINS[c] "frost"' > shots/app.log || true
-          # still running after 40 seconds
-          xcrun simctl spawn "$UDID" launchctl list | grep app.frost.desktop
+          xcrun simctl launch "$UDID" com.apple.Preferences
+          sleep 20
+          xcrun simctl launch "$UDID" $ID
+          until_line '^(done|selftest)='
+          xcrun simctl io "$UDID" screenshot shots/player.png
+          state | tee shots/selftest.txt
+          xcrun simctl spawn "$UDID" log show --last 5m --style compact --predicate 'process CONTAINS[c] "frost"' > shots/app.log || true
+          xcrun simctl spawn "$UDID" launchctl list | grep $ID
+          grep -q '^done=ok' shots/selftest.txt && ! grep -q '=FAIL' shots/selftest.txt
 
       - uses: actions/upload-artifact@v4
         if: always()

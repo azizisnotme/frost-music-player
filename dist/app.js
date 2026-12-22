@@ -1893,7 +1893,7 @@ VIEWS.queue = () => {
   if (!t) { p.append(el(emptyState('queue', 'The queue is empty', 'Play a song, album or playlist and it lands here.'))); return p; }
   p.append(el(`<div class="block-head"><h2>Now playing</h2></div>`));
   p.append(songList([t.id], { onPlay: () => togglePlay(), isCurrent: () => true }));
-  p.append(el(`<section class="block"><div class="block-head"><h2>Up next</h2><span class="faint" style="font-size:12px">Drag to reorder</span></div></section>`));
+  p.append(el(`<section class="block"><div class="block-head"><h2>Up next</h2><span class="faint" style="font-size:12px">${MOBILE ? '' : 'Drag to reorder'}</span></div></section>`));
   const all = S.queue.slice(S.qi + 1), cut = all.findIndex(id => S.auto.has(id));
   const upcoming = cut < 0 ? all : all.slice(0, cut), autos = cut < 0 ? [] : all.slice(cut);
   if (!upcoming.length) p.append(el(`<div class="note">Nothing queued after this song.${S.settings.repeat === 'all' ? ' Repeat is on, so the queue starts over.' : typeof radioActive === 'function' && radioActive() ? ' Autoplay continues below.' : ''}</div>`));
