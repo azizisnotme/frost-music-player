@@ -105,7 +105,7 @@ jobs:
           python3 - "$HOME_DIR/Documents" <<'PY'
           import math, os, struct, sys, wave
           os.makedirs(sys.argv[1], exist_ok=True)
-          for i, secs in enumerate((20, 20, 60), 1):
+          for i, secs in enumerate((20, 600, 600), 1):
               with wave.open(f"{sys.argv[1]}/{i} Test tone.wav", "wb") as w:
                   w.setparams((1, 2, 22050, 0, "NONE", ""))
                   w.writeframes(b"".join(struct.pack("<h", int(6000 * math.sin(n * i / 16))) for n in range(22050 * secs)))

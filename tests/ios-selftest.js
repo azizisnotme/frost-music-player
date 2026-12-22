@@ -8,6 +8,7 @@
   try {
     await until(() => S.info && !document.querySelector('#boot'), 20000);
     await say('start', NATIVE && MOBILE, `${await T.app.getVersion()} ${document.documentElement.className} overflow ${document.documentElement.scrollWidth - innerWidth}`);
+    await say('fills-the-screen', Math.abs($('#app').getBoundingClientRect().height - screen.height) < 2, `page ${$('#app').getBoundingClientRect().height} of ${screen.height}`);
     const found = (await invoke('plugin:frost-player|device_music')).paths.length;
     await addDeviceMusic(false);
     await until(() => S.all.filter(t => t.kind === 'file').length >= 3, 20000);   // the import goes on after the call
@@ -19,11 +20,12 @@
     await say('play', await until(() => audio.currentTime > 1, 10000), st());
     audio.pause(); await wait(800); const at = audio.currentTime; await wait(1000);
     await say('pause', audio.paused && Math.abs(audio.currentTime - at) < 0.3, st());
-    audio.currentTime = 12; await audio.play(); await wait(1500);
-    await say('seek', audio.currentTime > 12 && audio.currentTime < 15, st());
+    audio.currentTime = 12; await audio.play();
+    await say('seek', await until(() => audio.currentTime > 12.5, 8000) && audio.currentTime < 15, st());
     await say('auto-advance', await until(() => S.qi === 1 && audio.currentTime > 0.5, 12000), st());
     const shown = () => new Promise(r => document.addEventListener('visibilitychange', () => { if (!document.hidden) r(); }));
-    audio.currentTime = 10;
+    // the second song ends only once Frost is hidden, however slow the machine is
+    document.addEventListener('visibilitychange', () => { if (document.hidden) audio.currentTime = audio.duration - 6; }, { once: true });
     await say('ready-for-background', null, st());
     await shown(); await wait(1500);
     await say('background', S.qi === 2 && !audio.paused && audio.currentTime > 3, st());

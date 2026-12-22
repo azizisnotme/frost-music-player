@@ -81,6 +81,13 @@ class PlayerPlugin: Plugin, UIDocumentPickerDelegate {
 
   // MARK: setup
 
+  /// The page fills the screen and keeps clear of the bars itself (env(safe-area-inset-*)); without this
+  /// iOS shortens it by the same margins again and leaves a white strip below.
+  @objc public override func load(webview: WKWebView) {
+    webview.scrollView.contentInsetAdjustmentBehavior = .never
+    webview.scrollView.bounces = false
+  }
+
   /// The audio session and lock-screen controls are claimed by the first song, not at launch, so
   /// opening Frost doesn't stop what another app is playing.
   private func prepareOnce() {
@@ -294,6 +301,8 @@ class PlayerPlugin: Plugin, UIDocumentPickerDelegate {
       guard let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
         let type = AVAudioSession.InterruptionType(rawValue: raw)
       else { return }
+      // old news about a time when iOS had the app suspended (reason 1), not a call: nothing to pause for
+      if n.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt == 1 { return }
       if type == .began {
         self.resumeAfterInterruption = self.wantsPlay
         self.halt()
@@ -320,8 +329,7 @@ class PlayerPlugin: Plugin, UIDocumentPickerDelegate {
   @objc private func servicesReset() {
     DispatchQueue.main.async {
       let pos = self.position
-      self.wantsPlay = false
-      self.activate()
+      if self.wantsPlay { self.activate() }
       if !self.items.isEmpty { self.load(at: pos) }
     }
   }
@@ -378,7 +386,9 @@ class PlayerPlugin: Plugin, UIDocumentPickerDelegate {
       "active": has,
       "key": has ? items[index].key : "",
       "playing": has && wantsPlay,
-      "buffering": has && player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+      "buffering": has
+        && (player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+          || (wantsPlay && player.currentItem?.status == .unknown)),
       "ended": ended,
       "pos": position,
       "dur": duration,
