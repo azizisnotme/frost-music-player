@@ -8,9 +8,12 @@
   try {
     await until(() => S.info && !document.querySelector('#boot'), 20000);
     await say('start', NATIVE && MOBILE, `${await T.app.getVersion()} ${document.documentElement.className} overflow ${document.documentElement.scrollWidth - innerWidth}`);
+    const found = (await invoke('plugin:frost-player|device_music')).paths.length;
     await addDeviceMusic(false);
+    await until(() => S.all.filter(t => t.kind === 'file').length >= 3, 20000);   // the import goes on after the call
     const ids = S.all.filter(t => t.kind === 'file').sort((a, b) => a.path.localeCompare(b.path)).map(t => t.id);
-    await say('import', ids.length === 3, `${ids.length} songs`);
+    await say('import', ids.length === 3, `${ids.length} songs of ${found} files`);
+    if (!ids.length) throw new Error('nothing to play');
     S.settings.autoplay = false;
     playList(ids, 0, 'list');
     await say('play', await until(() => audio.currentTime > 1, 10000), st());
