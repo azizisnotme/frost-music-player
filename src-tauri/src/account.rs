@@ -26,9 +26,14 @@ pub struct Status {
     username: Option<String>,
     /// may manage other accounts (shows the Admin section)
     admin: bool,
-    /// signed in on this device but the server couldn't be reached to confirm it
+    /// signed in on this device, but the server hasn't confirmed it (not asked yet, or no answer)
     offline: bool,
+    /// the server ended this sign-in; the name is kept so signing in again starts filled in
+    expired: Option<String>,
 }
+
+/// Who was signed in here when the server ended the session.
+const EXPIRED_KEY: &str = "account.expired";
 
 #[derive(Serialize)]
 pub struct Created {
@@ -150,43 +155,58 @@ pub(crate) fn signed_in(lib: &Lib) -> Result<(Client, String, Stored), String> {
     Ok((c, base, s))
 }
 /// A server answer that means the session is over also clears it on this device.
-pub(crate) fn fail(base: &str, e: Error) -> String {
-    if e.code() == "unauthorized" {
+pub(crate) fn fail(lib: &Lib, base: &str, e: Error) -> String {
+    if e.ends_session() {
+        if let Some(s) = load(base) {
+            let _ = lib.state_set(EXPIRED_KEY, &s.username);
+        }
         forget(base);
     }
     e.to_string()
 }
+fn signed_out(lib: &Lib) -> Status {
+    Status {
+        username: None,
+        admin: false,
+        offline: false,
+        expired: lib
+            .state_get(EXPIRED_KEY)
+            .ok()
+            .flatten()
+            .filter(|s| !s.is_empty()),
+    }
+}
 
+/// `local`: answer from this device only, at once. Otherwise the server is asked to confirm; no
+/// answer from it never signs anyone out.
 #[tauri::command]
-pub async fn account_status(lib: State<'_, Lib>) -> Result<Status, String> {
+pub async fn account_status(lib: State<'_, Lib>, local: Option<bool>) -> Result<Status, String> {
     let base = server(&lib)?;
     let Some(st) = load(&base) else {
-        return Ok(Status {
-            username: None,
-            admin: false,
-            offline: false,
-        });
+        return Ok(signed_out(&lib));
     };
+    let unconfirmed = |username: String| Status {
+        username: Some(username),
+        admin: false,
+        offline: true,
+        expired: None,
+    };
+    if local.unwrap_or(false) {
+        return Ok(unconfirmed(st.username));
+    }
     let c = Client::new(&base).map_err(|e| e.to_string())?;
     match c.me(&st.token).await {
         Ok(me) => Ok(Status {
             username: Some(me.username),
             admin: me.admin,
             offline: false,
+            expired: None,
         }),
-        Err(Error::Offline(_)) => Ok(Status {
-            username: Some(st.username),
-            admin: false,
-            offline: true,
-        }),
-        Err(e) => {
-            let _ = fail(&base, e);
-            Ok(Status {
-                username: None,
-                admin: false,
-                offline: false,
-            })
+        Err(e) if e.ends_session() => {
+            let _ = fail(&lib, &base, e);
+            Ok(signed_out(&lib))
         }
+        Err(_) => Ok(unconfirmed(st.username)),
     }
 }
 
@@ -214,6 +234,7 @@ pub async fn account_register(
         .await
         .map_err(|e| e.to_string())?;
     save(c.base(), &s)?;
+    let _ = lib.state_set(EXPIRED_KEY, "");
     Ok(Created {
         username: s.username.clone(),
         recovery_code: s.recovery_code.clone(),
@@ -232,6 +253,7 @@ pub async fn account_login(
         .await
         .map_err(|e| e.to_string())?;
     save(c.base(), &s)?;
+    let _ = lib.state_set(EXPIRED_KEY, "");
     Ok(s.username)
 }
 
@@ -248,6 +270,7 @@ pub async fn account_recover(
         .await
         .map_err(|e| e.to_string())?;
     save(c.base(), &s)?;
+    let _ = lib.state_set(EXPIRED_KEY, "");
     Ok(Created {
         username: s.username.clone(),
         recovery_code: s.recovery_code.clone(),
@@ -268,25 +291,31 @@ pub async fn account_logout(lib: State<'_, Lib>) -> Result<bool, String> {
 #[tauri::command]
 pub async fn account_sessions(lib: State<'_, Lib>) -> Result<Vec<SessionInfo>, String> {
     let (c, base, s) = signed_in(&lib)?;
-    c.sessions(&s.token).await.map_err(|e| fail(&base, e))
+    c.sessions(&s.token).await.map_err(|e| fail(&lib, &base, e))
 }
 
 #[tauri::command]
 pub async fn account_revoke(lib: State<'_, Lib>, id: i64) -> Result<(), String> {
     let (c, base, s) = signed_in(&lib)?;
-    c.revoke(&s.token, id).await.map_err(|e| fail(&base, e))
+    c.revoke(&s.token, id)
+        .await
+        .map_err(|e| fail(&lib, &base, e))
 }
 
 #[tauri::command]
 pub async fn account_revoke_others(lib: State<'_, Lib>) -> Result<(), String> {
     let (c, base, s) = signed_in(&lib)?;
-    c.revoke_others(&s.token).await.map_err(|e| fail(&base, e))
+    c.revoke_others(&s.token)
+        .await
+        .map_err(|e| fail(&lib, &base, e))
 }
 
 #[tauri::command]
 pub async fn account_admin_users(lib: State<'_, Lib>) -> Result<Vec<AdminUser>, String> {
     let (c, base, s) = signed_in(&lib)?;
-    c.admin_users(&s.token).await.map_err(|e| fail(&base, e))
+    c.admin_users(&s.token)
+        .await
+        .map_err(|e| fail(&lib, &base, e))
 }
 
 #[tauri::command]
@@ -298,7 +327,7 @@ pub async fn account_admin_act(
     let (c, base, s) = signed_in(&lib)?;
     c.admin_act(&s.token, &username, &action)
         .await
-        .map_err(|e| fail(&base, e))
+        .map_err(|e| fail(&lib, &base, e))
 }
 
 #[tauri::command]
@@ -310,7 +339,7 @@ pub async fn account_change_password(
     let (c, base, s) = signed_in(&lib)?;
     c.change_password(&s.token, &current, &password)
         .await
-        .map_err(|e| fail(&base, e))
+        .map_err(|e| fail(&lib, &base, e))
 }
 
 #[tauri::command]
@@ -319,7 +348,7 @@ pub async fn account_new_recovery(lib: State<'_, Lib>, password: String) -> Resu
     c.new_recovery_code(&s.token, &password)
         .await
         .map(|r| r.recovery_code)
-        .map_err(|e| fail(&base, e))
+        .map_err(|e| fail(&lib, &base, e))
 }
 
 #[tauri::command]
@@ -327,7 +356,7 @@ pub async fn account_delete(lib: State<'_, Lib>, password: String) -> Result<(),
     let (c, base, s) = signed_in(&lib)?;
     c.delete_account(&s.token, &password)
         .await
-        .map_err(|e| fail(&base, e))?;
+        .map_err(|e| fail(&lib, &base, e))?;
     forget(&base);
     Ok(())
 }

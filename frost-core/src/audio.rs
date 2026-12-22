@@ -843,7 +843,7 @@ pub fn classify(err: &str) -> Failure {
         || (has(&["yt-dlp", "engine"]) && has(&["not found", "missing", "isn't set up"]))
     {
         Failure::NoEngine
-    } else if has(&["private video"]) {
+    } else if has(&["private video", "video is private"]) {
         Failure::Private
     } else if has(&["members-only", "members only", "join this channel"]) {
         Failure::MembersOnly

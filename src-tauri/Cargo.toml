@@ -45,3 +45,5 @@ frost-account = { path = "../frost-account", features = ["client", "server"] }
 # phones can't run yt-dlp: YouTube goes through rustypipe there
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 frost-core = { path = "../frost-core", features = ["native-youtube"] }
+# the native player (Media3 / AVPlayer)
+tauri-plugin-frost-player = { path = "../frost-player" }

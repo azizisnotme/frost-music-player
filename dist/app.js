@@ -4,14 +4,17 @@ const T = window.__TAURI__;
 // changes that follow the account: after one, account sync runs a few seconds later (dist/account.js)
 const SYNCED_CMDS = new Set(['playlist_create', 'playlist_set', 'playlist_rename', 'playlist_delete', 'track_fav', 'library_remove']);
 const invoke = (cmd, args) => {
-  const p = T.core.invoke(cmd, args);
+  const p = FrostNet.limited(T.core.invoke(cmd, args), cmd);
   if (SYNCED_CMDS.has(cmd) || (cmd === 'state_set' && args && args.key === 'settings')) p.then(() => window.syncSoon && window.syncSoon(), () => {});
   return p;
 };
 const fileSrc = p => T.core.convertFileSrc(p);
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const audio = $('#audio');
+// phones: a layout for touch, and a native player that keeps going while the page sleeps (dist/native-audio.js)
+const NATIVE = !!(window.FrostNative && FrostNative.audio), MOBILE = NATIVE;
+const ANDROID = MOBILE && /android/i.test(navigator.userAgent);
+const audio = NATIVE ? FrostNative.audio : $('#audio');
 const view = $('#view');
 
 // ---------------------------------------------------------------- icons
@@ -199,9 +202,12 @@ function saveSettings() {
   saveTimer = setTimeout(() => invoke('state_set', { key: 'settings', value: JSON.stringify(S.settings) }).catch(fail), 300);
 }
 const saveQueue = debounce(() => {
+  nativeSync();
   invoke('state_set', { key: 'queue', value: JSON.stringify({ ids: S.queue, auto: S.queue.filter(id => S.auto.has(id)), manual: S.queue.filter(id => S.manual.has(id)), mode: S.qmode, qi: S.qi, pos: audio.currentTime || S.pendingStart || 0 }) }).catch(() => {});
 }, 600);
 function set(k, v) { S.settings[k] = v; saveSettings(); }
+/** The visualizer reads the sound out of the page's audio graph; the phones' native player isn't in it. */
+const vizOn = () => S.settings.viz && !NATIVE;
 
 function applyAppearance() {
   const r = document.documentElement, s = S.settings;
@@ -209,11 +215,13 @@ function applyAppearance() {
   r.classList.toggle('compact', !!s.compact);
   r.classList.toggle('no-anim', !s.animations || reduceMotion());
   r.classList.toggle('no-bgfx', !s.bgFx);
-  r.dataset.nav = s.navPos || 'top';
+  const nav = MOBILE ? 'bottom' : s.navPos;   // phones have one layout; the setting (synced) stays as it is
+  r.dataset.nav = nav || 'top';
   // the navigation buttons move to where the user wants them: header, a side rail, or the bottom bar
-  const tabs = $('#tabs'), where = { side: $('#main'), bottom: $('#bottom') }[s.navPos] || $('#top');
+  const tabs = $('#tabs'), where = { side: $('#main'), bottom: $('#bottom') }[nav] || $('#top');
   if (tabs.parentElement !== where) where.prepend(tabs);
   r.dataset.accent = s.accent;
+  if (ANDROID) invoke('plugin:frost-player|bars', s.theme === 'light' ? { color: '#e3ecf8', light: true } : { color: '#030814', light: false }).catch(() => {});
   applyTheme();
   if (typeof snowSync === 'function') snowSync();
 }
@@ -294,6 +302,7 @@ async function reloadLibrary() {
   if (before) S.qi = S.queue.indexOf(before.id);
   if (S.qi >= S.queue.length) S.qi = S.queue.length - 1;
   renderPlayer();
+  nativeSync();
 }
 const refreshSoon = debounce(async () => { await reloadLibrary().catch(fail); rerender(); }, 400);
 
@@ -328,7 +337,7 @@ function artists() {
 }
 
 // ---------------------------------------------------------------- player
-let lastCounted = null;
+let lastCounted = null, loadFails = 0;
 // ---- offline: what can play with no network (offline_status). Only the user's files and the
 // temporary streamed-audio cache play offline; Frost keeps no other copies of streamed songs.
 S.net = true;
@@ -367,28 +376,88 @@ function offChip(t) {
   return `<span class="offst ${cls}" title="${esc(tip)}">${label}</span>`;
 }
 const offlineCount = ids => ids.filter(i => { const t = S.tracks.get(i); return t && (t.kind === 'yt' ? S.off.get(t.path) === 'cached' : S.off.get(t.path) !== 'missing'); }).length;
-let netTimer = 0, netBusy = null;
-/** Asks Rust whether the internet answers; going offline re-reads what is playable and says so once. */
-function checkNet() {
-  if (netBusy) return netBusy;
-  netBusy = (async () => {
-    const was = S.net;
-    S.net = navigator.onLine && await invoke('net_check').catch(() => false);
-    document.body.classList.toggle('offline', !S.net);
-    clearTimeout(netTimer);
-    if (!S.net) netTimer = setTimeout(checkNet, 30000);
-    if (was !== S.net) {
-      if (!S.net) {
-        await refreshOffline();
-        const n = offlineCount(S.all.map(t => t.id));
-        toast(`You're offline. ${plural(n, 'song')} on this device or in the stream cache can still play.`);
-      } else toast('Back online');
-      rerenderLists();
-    }
-    netBusy = null;
-    return S.net;
-  })();
-  return netBusy;
+// ---- the connection (dist/net.js decides; this shows it). S.net: whether online songs are worth trying.
+let netStrip = null, netTold = false;
+const net = FrostNet.create({ probe: () => invoke('net_check'), link: () => navigator.onLine, onChange: netChanged });
+const checkNet = byUser => net.check(byUser === true);
+async function netChanged(state, was) {
+  const had = S.net;
+  S.net = net.usable;
+  document.body.classList.toggle('offline', !S.net);
+  if (had && !S.net) { netTold = true; await refreshOffline(); }
+  renderNet();
+  if (state === 'online' && netTold) {
+    netTold = false; toast('Back online');
+    if (window.netBack) window.netBack();   // account, sync (dist/account.js)
+    if (S.lyr.status === 'err' && cur()) fetchLyrics(cur());
+    if ($('.note.err', view) && ['search', 'home', 'genre', 'cartist', 'calbum', 'cplaylist', 'chart'].includes(S.route.v)) rerender();
+  }
+  if (had !== S.net || was === 'connecting') { rerenderLists(); nativeSync(); }
+}
+/** One line above the player while there is no connection. It blocks nothing, and once closed it stays
+ *  closed until the connection has come back and been lost again. */
+function renderNet() {
+  const st = net.state;
+  if (st === 'online' || !netTold) { if (netStrip) netStrip.remove(); netStrip = null; return; }
+  if (netStrip === false) return;
+  if (!netStrip) {
+    netStrip = el(`<div id="net" role="status">${icon('cloud')}<span></span><button data-n="retry">Retry</button><button class="ib xs" data-n="close" title="Dismiss">${icon('x')}</button></div>`);
+    netStrip.onclick = e => {
+      const a = e.target.closest('[data-n]')?.dataset.n;
+      if (a === 'retry') checkNet(true);
+      if (a === 'close') { netStrip.remove(); netStrip = false; }
+    };
+    document.body.append(netStrip);
+  }
+  const busy = st === 'connecting' || st === 'reconnecting', n = offlineCount(S.all.map(t => t.id));
+  $('span', netStrip).textContent = busy ? 'Connecting…' : `${st === 'offline' ? 'You’re offline' : 'Can’t reach the internet'} · ${n ? `${plural(n, 'song')} can still play` : 'your library stays open'}`;
+  $('[data-n="retry"]', netStrip).disabled = busy;
+}
+
+// ---- phones: the native player's copy of the queue
+S.vids = new Map();   // streamed song -> the upload that plays for it (audio_play may pick another)
+let nativeSig = '';
+const nativeItem = id => {
+  const t = S.tracks.get(id), copy = S.offInfo.get(t.path);
+  const url = t.kind !== 'yt' ? t.path : copy && copy.state === 'saved' && (!S.net || !S.audioBase) ? copy.path : `${S.audioBase}/${S.vids.get(t.path) || t.path}`;
+  return { url, title: t.title || '', artist: t.artist || '', album: t.album || '', art: t.art ? artSize(t.art, 600) : '' };
+};
+const nativeWindow = () => FrostNative.windowOf(S.queue, S.qi, S.settings.repeat, id => { const t = S.tracks.get(id); return !!t && (t.kind !== 'yt' || (!!S.audioBase && (S.net || !needsNet(t)))); });
+const sigOf = w => `${w.repeat}|${w.index}|${w.entries.map(e => `${e.i}:${nativeItem(e.id).url}`).join('|')}`;
+/** Sends the queue again if what follows (or precedes) the current song is no longer what the player has. */
+function nativeSync() {
+  if (!NATIVE || !audio.src || !cur() || audio.dataset.id !== String(S.queue[S.qi])) return;
+  const w = nativeWindow(), sig = sigOf(w);
+  if (sig === nativeSig) return;
+  nativeSig = sig;
+  audio.update(w, nativeItem).catch(() => { nativeSig = ''; });
+}
+function nativeStart(at, play) { const w = nativeWindow(); nativeSig = sigOf(w); return audio.start(w, nativeItem, at, play); }
+function wireNative() {
+  // the phone went on to another song by itself, or from the lock screen
+  audio.addEventListener('transition', e => {
+    const i = FrostNative.locate(S.queue, S.qi, e.detail);
+    if (i < 0 || (i === S.qi && audio.dataset.id === String(S.queue[i]))) return;
+    S.qi = i; S.pendingStart = 0; S.loadToken++;
+    const t = cur();
+    audio.dataset.id = String(t.id);
+    resetLyricsView();
+    if (S.lyr.key !== lyrKey(t)) fetchLyrics(t);
+    renderPlayer(); rerenderLists(); tick();
+    if (typeof radioPlayed === 'function') { radioPlayed(t); radioTick(); }
+    prefetchNext(); saveQueue();
+  });
+  audio.addEventListener('started', e => { for (const id of e.detail) countPlay(S.tracks.get(id)); });
+  audio.addEventListener('failed', e => {
+    const names = e.detail.ids.map(id => S.tracks.get(id)).filter(Boolean);
+    if (names.length) toast(names.length > 1 ? `${names.length} songs couldn't be played` : `Couldn't play “${names[0].title}”`, true);
+    if (names.some(t => t.kind === 'yt')) checkNet();
+  });
+  audio.addEventListener('sleepdone', () => { setSleep('off', false); toast('Sleep timer: playback paused'); });
+}
+function countPlay(t) {
+  if (!t) return;
+  invoke('track_played', { id: t.id }).then(() => { t.plays++; t.last_played = Date.now() / 1000 | 0; }).catch(() => {});
 }
 
 async function load(id, autoplay = true, startAt = 0) {
@@ -420,7 +489,7 @@ async function load(id, autoplay = true, startAt = 0) {
       if (copy && copy.state === 'saved' && (!S.net || !S.audioBase)) {
         src = fileSrc(copy.path);   // the licensed offline copy
       } else {
-        if (!S.audioBase) throw new Error('streaming is unavailable on this computer.');
+        if (!S.audioBase) throw new Error('streaming is unavailable on this device.');
         // resolving first surfaces errors and warms the relay; playback goes through the relay,
         // which sends CORS headers so the visualizer's Web Audio graph can read the stream
         // an upload YouTube no longer serves here plays from another upload of the same recording;
@@ -429,19 +498,23 @@ async function load(id, autoplay = true, startAt = 0) {
         S.failed.delete(t.path);
         setAvail(t.path, r.state);
         if (r.state === 'replaced' && !S.toldReplaced.has(t.path)) { S.toldReplaced.add(t.path); toast(`The original upload of “${t.title}” isn't playable here, so Frost is playing another upload of the same recording (${r.confidence}% match).`); }
+        S.vids.set(t.path, r.vid);
         src = `${S.audioBase}/${r.vid}`;
       }
     } else {
       src = fileSrc(t.path);
     }
     if (token !== S.loadToken) return;
+    if (NATIVE) await nativeStart(startAt, autoplay);
+    else {
     if (ensureGraph() && dspReady) { await dspReady; if (token !== S.loadToken) return; }
     audio.src = src;
     audio.playbackRate = S.settings.speed;
     if (startAt > 0) audio.currentTime = startAt;
     if (autoplay) {
       await audio.play();
-      if (lastCounted !== token) { lastCounted = token; invoke('track_played', { id }).then(() => { t.plays++; t.last_played = Date.now() / 1000 | 0; }).catch(() => {}); }
+      if (lastCounted !== token) { lastCounted = token; countPlay(t); }
+    }
     }
   } catch (e) {
     if (token !== S.loadToken) return;
@@ -449,10 +522,13 @@ async function load(id, autoplay = true, startAt = 0) {
     const msg = String(e && e.message || e);
     if (t.kind === 'yt') { S.failed.add(t.path); setAvail(t.path, msg.startsWith('temporary:') ? 'temporary' : 'unavailable'); checkNet(); }
     toast(`Couldn't play “${t.title}”: ${msg.replace(/^(temporary|unavailable): /, '')}`, true);
+    // one song that can't be had doesn't end the queue; several in a row mean something bigger is wrong
+    if (autoplay && ++loadFails < 4 && S.qi + 1 < S.queue.length) setTimeout(() => { if (token === S.loadToken) next(); }, 1200);
   } finally {
     if (token === S.loadToken) { $('#b-play').classList.remove('loading'); sendMini(); }
   }
   if (token !== S.loadToken) return;   // a newer selection owns the queue and prefetch now
+  if (audio.getAttribute('src')) loadFails = 0;
   if (typeof radioPlayed === 'function') { radioPlayed(t); radioTick(); }
   prefetchNext();
   saveQueue();
@@ -461,7 +537,7 @@ function prefetchNext() {
   const n = S.tracks.get(S.queue[S.qi + 1]);
   // the next song's source is settled now (a replacement search, if its upload is gone), so it starts at once
   if (n && n.kind === 'yt' && S.audioBase && S.net && !S.avail.has(n.path)) invoke('audio_play', { vid: n.path, title: n.title, artist: n.artist || '', dur: n.dur || 0 })
-    .then(r => { setAvail(n.path, r.state); fetch(`${S.audioBase}/pre?ids=${encodeURIComponent(r.vid)}`).catch(() => {}); }).catch(() => {});
+    .then(r => { setAvail(n.path, r.state); S.vids.set(n.path, r.vid); nativeSync(); fetch(`${S.audioBase}/pre?ids=${encodeURIComponent(r.vid)}`).catch(() => {}); }).catch(() => {});
 }
 /** Starts a new queue. mode 'song' for one song started on its own (autoplay follows it), 'list' for a collection. */
 function playList(ids, i = 0, mode = 'list') {
@@ -478,9 +554,10 @@ function playList(ids, i = 0, mode = 'list') {
 // sleep timer: off → 15 → 30 → 60 min → end of this song → off. Fades out over 8 s before pausing.
 const SLEEP_STEPS = ['off', 15, 30, 60, 'end'];
 const sleep = { i: 0, at: 0, timer: 0, end: false };
-function setSleep(step) {
+function setSleep(step, tell = true) {
   clearTimeout(sleep.timer); sleep.timer = 0; sleep.at = 0; sleep.end = step === 'end'; sleep.i = SLEEP_STEPS.indexOf(step);
-  if (typeof step === 'number') { sleep.at = Date.now() + step * 60e3; sleep.timer = setTimeout(sleepFade, step * 60e3 - 8000); }
+  if (typeof step === 'number') { sleep.at = Date.now() + step * 60e3; if (!NATIVE) sleep.timer = setTimeout(sleepFade, step * 60e3 - 8000); }
+  if (NATIVE && tell) audio.sleep(typeof step === 'number' ? step * 60 : 0, step === 'end').catch(fail);
   renderSleep();
 }
 function sleepFade() {
@@ -553,7 +630,7 @@ function toggleShuffle() {
 }
 function cycleRepeat() {
   set('repeat', { off: 'all', all: 'one', one: 'off' }[S.settings.repeat] || 'off');
-  renderPlayer();
+  renderPlayer(); nativeSync();
 }
 function queueChanged() { S.orig = null; saveQueue(); rerenderLists(); renderPlayer(); }
 /** Where the next queued song goes: after the current one and the songs you queued before it, ahead of the
@@ -662,7 +739,7 @@ function renderPlayer() {
   $('#b-mute').innerHTML = icon(isMuted() ? 'mute' : 'volume');
   $('#seek').disabled = !t;
   document.title = t ? `${t.title} · ${t.artist || 'Frost'}` : 'Frost Music Player';
-  if ('mediaSession' in navigator) {
+  if (!NATIVE && 'mediaSession' in navigator) {
     navigator.mediaSession.metadata = t ? new MediaMetadata({ title: t.title, artist: t.artist, album: t.album, artwork: art ? [{ src: art, sizes: '512x512' }] : [] }) : null;
     navigator.mediaSession.playbackState = !t ? 'none' : audio.paused ? 'paused' : 'playing';
   }
@@ -702,6 +779,7 @@ let lastMiniPos = 0, mxSeeking = false;
 let actx = null, analyser = null, gainNode = null, dspNode = null, dspReady = null, dspMeter = null, fade = 1;
 audio.crossOrigin = 'anonymous';
 function ensureGraph() {
+  if (NATIVE) return false;
   if (actx) return true;
   try {
     actx = new AudioContext({ latencyHint: 'playback' });
@@ -743,6 +821,7 @@ function applySensitivity() {
 }
 // the one master-volume stage: slider position → gain on FrostAudio's dB curve, applied once
 function applyVolume() {
+  if (NATIVE) { audio.volume = S.muted ? 0 : 1; return; }   // a phone's volume buttons are its volume
   const g = S.muted ? 0 : FrostAudio.volumeGain(S.settings.volume) * fade;
   if (actx) { audio.volume = 1; audio.muted = false; }
   if (dspNode) dspNode.port.postMessage({ volume: g });
@@ -751,7 +830,7 @@ function applyVolume() {
 }
 function setVolume(v) { S.muted = false; set('volume', Math.max(0, Math.min(1, v))); applyVolume(); setRange($('#vol'), S.settings.volume); const mv = $('#mb-vol'); if (mv) setRange(mv, S.settings.volume); renderPlayer(); }
 function toggleMute() { S.muted = !S.muted; applyVolume(); renderPlayer(); }
-const isMuted = () => S.muted || S.settings.volume === 0;
+const isMuted = () => S.muted || (!NATIVE && S.settings.volume === 0);
 
 // ---------------------------------------------------------------- visualizer loop
 const vizTargets = new Set();   // canvases currently on screen
@@ -774,7 +853,7 @@ const vizNext = () => {
 let winMin = false, winHidden = false;
 const offScreen = () => document.hidden || winMin || winHidden;
 // nothing is drawn into a hidden window; only the floating player keeps the loop alive then
-function vizWanted() { return S.settings.viz && ((!offScreen() && vizTargets.size > 0) || (miniOpen && miniViz)); }
+function vizWanted() { return vizOn() && ((!offScreen() && vizTargets.size > 0) || (miniOpen && miniViz)); }
 document.addEventListener('visibilitychange', () => { vizKick(); resumeLyricSync(); });
 function vizKick() {
   vizIdle = 0;   // a fresh still frame (paused track change, style change) gets drawn too
@@ -904,7 +983,7 @@ function vizRelayout() {
 }
 function vizCanvas(mode, cls = '') {
   const c = el(`<canvas class="viz ${cls}" ${mode ? `data-mode="${mode}"` : ''}></canvas>`);
-  if (S.settings.viz) { vizTargets.add(c); requestAnimationFrame(vizKick); }
+  if (vizOn()) { vizTargets.add(c); requestAnimationFrame(vizKick); }
   return c;
 }
 
@@ -979,8 +1058,8 @@ function toggleMiniX(show) {
   x.hidden = show === undefined ? !x.hidden : !show;
   const box = $('.mx-viz', x);
   box.innerHTML = '';
-  if (!x.hidden && S.settings.viz) box.append(vizCanvas(vizKind() === 'band' ? '' : 'bars', 'band'));
-  box.hidden = !S.settings.viz;
+  if (!x.hidden && vizOn()) box.append(vizCanvas(vizKind() === 'band' ? '' : 'bars', 'band'));
+  box.hidden = !vizOn();
   renderMini(); tick();
   const t = cur(); if (!x.hidden && t && S.lyr.key !== lyrKey(t)) fetchLyrics(t);
 }
@@ -1035,6 +1114,7 @@ function onMiniCommand({ cmd, v }) {
 const VIEWS = {};
 let lists = [];
 function go(v, a = null, push = true) {
+  if (MOBILE && v === 'now') return toggleMiniX(true);   // phones: the full-screen player
   if (v === 'discover') v = 'search';   // Search and Discover are one page now: Explore
   if (push && (S.route.v !== v || S.route.a !== a)) S.back.push(S.route);
   if (S.back.length > 40) S.back.shift();
@@ -1159,11 +1239,12 @@ function songList(ids, o = {}) {
     const a = e.target.closest('[data-a]')?.dataset.a;
     if (a === 'play') play(i);
     else if (a === 'fav') { toggleFav(ids[i]); const b = e.target.closest('.ib'); b && b.classList.add('heart-pop'); }
-    else if (a === 'more') { const r = e.target.closest('.ib').getBoundingClientRect(); trackMenu(r.left - 170, r.bottom + 4, ids[i], { i, list: o }); }
+    else if (a === 'more') { const r = e.target.closest('.ib').getBoundingClientRect(); trackMenu(r.left - 170, r.bottom + 4, ids[i], { i, list: { ...o, count: () => ids.length } }); }
+    else if (MOBILE) { if (isCur(i) && audio.src) toggleMiniX(true); else play(i); }   // touch has no double-click
     else { sel = i; render(true); }
   });
   body.addEventListener('dblclick', e => { const i = idx(e); if (i >= 0 && !e.target.closest('[data-a]')) play(i); });
-  body.addEventListener('contextmenu', e => { const i = idx(e); if (i < 0) return; e.preventDefault(); sel = i; render(true); trackMenu(e.clientX, e.clientY, ids[i], { i, list: o }); });
+  body.addEventListener('contextmenu', e => { const i = idx(e); if (i < 0) return; e.preventDefault(); sel = i; render(true); trackMenu(e.clientX, e.clientY, ids[i], { i, list: { ...o, count: () => ids.length } }); });
   if (o.sort) root.firstElementChild.addEventListener('click', e => { const b = e.target.closest('[data-sort]'); if (b) o.sort(b.dataset.sort); });
   if (o.onReorder) {
     body.addEventListener('dragstart', e => { dragFrom = idx(e); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(dragFrom)); });
@@ -1222,12 +1303,16 @@ function trackMenu(x, y, id, ctx = {}) {
   ];
   if (t.artist) items.push({ icon: 'user', text: 'Go to artist', run: () => go('artist', (t.album_artist || t.artist).trim().toLowerCase()) });
   if (t.album && inLib(t)) items.push({ icon: 'disc', text: 'Go to album', run: () => go('album', albumKey(t)) });
-  if (t.kind === 'file') items.push({ icon: 'folder', text: 'Show in folder', run: () => invoke('reveal', { path: t.path }).catch(fail) });
+  if (t.kind === 'file' && !MOBILE) items.push({ icon: 'folder', text: 'Show in folder', run: () => invoke('reveal', { path: t.path }).catch(fail) });
   if (t.kind === 'yt') {
     const kept = S.offInfo.get(t.path)?.kept;
     items.push({ icon: 'download', text: kept ? 'Stop keeping offline' : 'Keep offline if allowed', run: async () => {
       try { await invoke('offline_keep', { id, on: !kept }); await refreshOffline([t]); toast(kept ? 'No longer kept offline (copies a playlist needs stay)' : 'Looking for an openly licensed copy of this recording…'); rerenderLists(); } catch (e) { fail(e); }
     } });
+  }
+  if (MOBILE && ctx.list?.onReorder) {   // touch can't drag rows
+    if (ctx.i > 0) items.push('-', { icon: 'sort', text: 'Move up', run: () => ctx.list.onReorder(ctx.i, ctx.i - 1) }, { icon: 'sort', text: 'Move to the top', run: () => ctx.list.onReorder(ctx.i, 0) });
+    if (ctx.i + 1 < ctx.list.count()) items.push({ icon: 'sort', text: 'Move down', run: () => ctx.list.onReorder(ctx.i, ctx.i + 2) });
   }
   if (ctx.list?.onRemove) items.push('-', { icon: 'x', text: ctx.list.removeLabel || 'Remove', run: () => ctx.list.onRemove(ctx.i), danger: true });
   if (t.kind === 'file') items.push('-', { icon: 'trash', text: 'Remove from library', danger: true, run: () => removeTracks([id]) });
@@ -1247,11 +1332,19 @@ async function removeTracks(ids) {
 }
 
 // modal + toast ----------------------------------------------------
+const modals = [], modalQueue = [];   // open dialogs, newest last · ones waiting for the screen to be free
+/** For dialogs nobody asked for (an update, a startup scan's report): never on top of another one. */
+function whenFree(f) { if (modals.length) modalQueue.push(f); else f(); }
 function modal(html, onReady) {
   return new Promise(res => {
-    const s = el(`<div class="scrim"><div class="modal">${html}</div></div>`);
-    const done = v => { s.remove(); document.removeEventListener('keydown', key, true); res(v); };
-    const key = e => { if (e.key === 'Escape') { e.stopPropagation(); done(null); } };
+    const s = el(`<div class="scrim"><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`);
+    const done = v => {
+      if (!s.isConnected) return;
+      s.remove(); modals.splice(modals.indexOf(done), 1); document.removeEventListener('keydown', key, true); res(v);
+      if (!modals.length && modalQueue.length) modalQueue.shift()();
+    };
+    const key = e => { if (e.key === 'Escape' && modals[modals.length - 1] === done) { e.stopPropagation(); done(null); } };
+    modals.push(done);
     document.addEventListener('keydown', key, true);
     s.addEventListener('mousedown', e => { if (e.target === s) done(null); });
     document.body.append(s);
@@ -1279,7 +1372,13 @@ function infoBox(title, html) {
   return modal(`<h3>${esc(title)}</h3>${html}<div class="btns"><button class="btn primary" data-ok>OK</button></div>`, (m, done) => { $('[data-ok]', m).onclick = () => done(true); });
 }
 function toast(msg, err = false) {
+  // the same message again, or a burst of them, must not pile up over the page
+  const up = $$('#toasts .toast:not(.out)');
+  if (up.some(x => x.dataset.msg === String(msg))) return;
+  if (up.length >= 3) up[0].remove();
   const t = el(`<div class="toast ${err ? 'err' : ''}">${icon(err ? 'alert' : 'check')}<span>${esc(msg)}</span></div>`);
+  t.dataset.msg = String(msg);
+  t.onclick = () => t.remove();
   $('#toasts').append(t);
   setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 300); }, err ? 6000 : 2600);
 }
@@ -1314,15 +1413,30 @@ async function exportPlaylist(p) {
 }
 
 // library import ----------------------------------------------------
+const ADD_FOLDER = MOBILE ? 'Find my music' : 'Add folder';
+/** Phones have no folder picker: Android lists the phone's music, iOS what was put in Frost's folder in Files. */
+async function addDeviceMusic(pick) {
+  const r = await invoke(`plugin:frost-player|${pick ? 'pick_audio' : 'device_music'}`).catch(fail);
+  if (!r) return;
+  if (!r.paths.length) { if (!pick) toast(ANDROID ? 'No music was found on this phone' : 'Nothing there yet. Put songs in Frost’s folder in the Files app, then try again.'); return; }
+  importPaths(r.paths);
+}
 async function addFolder() {
+  if (MOBILE) return addDeviceMusic(false);
   const dir = await invoke('pick_folder').catch(fail);
   if (!dir) return;
   if (!S.settings.musicDirs.includes(dir)) set('musicDirs', S.settings.musicDirs.concat(dir));
   scan([dir]);
 }
 async function addFiles() {
+  if (MOBILE) return addDeviceMusic(true);
   const paths = await invoke('pick_files', { kind: 'audio' }).catch(fail);
   if (!paths || !paths.length) return;
+  importPaths(paths);
+}
+/** Playlist files for Universal import. A phone's picker hands out addresses, not paths, so the native side copies them. */
+const pickPlaylists = () => (MOBILE ? invoke('plugin:frost-player|pick_audio', { playlist: true }).then(r => r.paths) : invoke('pick_files', { kind: 'playlist' })).catch(fail);
+async function importPaths(paths) {
   try {
     const r = await invoke('library_import_files', { paths, preferTags: S.settings.preferTags });
     await reloadLibrary(); rerender();
@@ -1336,7 +1450,7 @@ async function scan(dirs = S.settings.musicDirs, quiet = false) {
     const r = await invoke('library_scan', { dirs, preferTags: S.settings.preferTags });
     await reloadLibrary();
     if (!quiet || r.added || r.removed) toast(`Library scanned: ${r.added} new, ${r.updated} updated, ${r.removed} removed`);
-    if (!quiet || r.added) showImportReport(r);
+    if (!quiet || r.added) { if (quiet) whenFree(() => showImportReport(r)); else showImportReport(r); }
   } catch (e) { fail(e); }
   S.scanning = false; progress(null); rerender();
 }
@@ -1365,7 +1479,7 @@ async function checkUpdate(quiet) {
   try { r = await invoke('update_check'); } catch (e) { if (!quiet) toast(`Couldn't check for updates: ${e}`, true); return; }
   if (!r) { if (!quiet) toast(`Frost ${S.info.version} is the latest version`); return; }
   if (quiet && r.version === S.settings.skipVersion) return;   // asked once, the user said skip
-  offerUpdate(r);
+  if (quiet) whenFree(() => offerUpdate(r)); else offerUpdate(r);
 }
 function offerUpdate(r) {
   modal(`<h3>Frost ${esc(r.version)} is available</h3><p>You have ${esc(S.info.version)}. Your library, playlists and settings stay as they are.</p>
@@ -1421,8 +1535,8 @@ VIEWS.home = () => {
   const name = S.settings.name ? `, ${esc(S.settings.name)}` : '';
   if (!lib.length && !S.all.some(t => t.plays)) {
     const p = page(`<h1><span class="grad">${greeting()}${name}</span></h1><p class="lead">Welcome to Frost.</p>
-      ${emptyState('flake', 'Your library is empty', 'Add a folder of music, import some files, or find openly licensed music to download.',
-        `<button class="btn primary" data-do="folder">${icon('folder')}Add a music folder</button><button class="btn" data-do="import">${icon('import')}Import playlists</button><button class="btn" data-do="files">${icon('file')}Import files</button><button class="btn" data-do="discover">${icon('compass')}Discover</button>`)}`);
+      ${emptyState('flake', 'Your library is empty', (MOBILE ? 'Find the music on this phone, import some files' : 'Add a folder of music, import some files') + ', or find openly licensed music to download.',
+        `<button class="btn primary" data-do="folder">${icon('folder')}${MOBILE ? 'Find my music' : 'Add a music folder'}</button><button class="btn" data-do="import">${icon('import')}Import playlists</button><button class="btn" data-do="files">${icon('file')}Import files</button><button class="btn" data-do="discover">${icon('compass')}Discover</button>`)}`);
     p.addEventListener('click', e => { const d = e.target.closest('[data-do]')?.dataset.do; if (d === 'folder') addFolder(); if (d === 'files') addFiles(); if (d === 'discover') go('discover'); if (d === 'import') go('import'); });
     return p;
   }
@@ -1583,7 +1697,7 @@ VIEWS.library = () => {
   const p = page(`<div class="page-head"><div class="grow"><h1>Library</h1></div>
       <button class="btn" data-do="import">${icon('import')}Import playlists</button>
       <button class="btn" data-do="files">${icon('file')}Import files</button>
-      <button class="btn" data-do="folder">${icon('folder')}Add folder</button>
+      <button class="btn" data-do="folder">${icon('folder')}${ADD_FOLDER}</button>
       <button class="btn" data-do="scan" ${S.scanning || !S.settings.musicDirs.length ? 'disabled' : ''}>${S.scanning ? '<span class="spinner"></span>Scanning…' : `${icon('refresh')}Rescan`}</button></div>
     <div class="toolbar"><div class="seg">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${S.libTab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div class="spacer"></div><div id="lib-tools" style="display:flex;gap:8px;align-items:center"></div></div>
     <div id="lib-body"></div>`);
@@ -1597,7 +1711,7 @@ VIEWS.library = () => {
   const lib = S.all.filter(inLib);
   if (!lib.length && S.libTab !== 'playlists') {
     body.innerHTML = emptyState('library', 'No music yet', 'Point Frost at your music folder. It reads tags and cover art, and keeps watching that folder on every launch.',
-      `<button class="btn primary" data-do="folder">${icon('folder')}Add a music folder</button><button class="btn" data-do="files">${icon('file')}Import files</button>`);
+      `<button class="btn primary" data-do="folder">${icon('folder')}${MOBILE ? 'Find my music' : 'Add a music folder'}</button><button class="btn" data-do="files">${icon('file')}Import files</button>`);
     return p;
   }
   if (S.libTab === 'songs') {
@@ -1913,7 +2027,7 @@ VIEWS.lyrics = () => {
   const art = t ? artOf(t) : '';
   const p = el(`<div class="lyrics-page"><div class="lp-bg" style="${art ? `background-image:url('${esc(artSize(art, 600))}')` : ''}"></div><div class="beat-glow"></div><div class="lp-head"><div style="min-width:0"><b style="font:600 16px var(--font-display)">${t ? esc(t.title) : 'Lyrics'}</b><div class="muted" style="font-size:12.5px">${t ? esc(t.artist) : ''}</div></div><div class="spacer"></div>${offsetCtl()}<span class="faint lyr-src" style="font-size:12px"></span><button class="ib sm" data-full title="Full-screen lyrics (L)">${icon('expand')}</button></div><div class="lp-stage"><div class="lp-viz"></div><div class="lp-scroll"><div id="lyr-box"></div></div></div></div>`);
   // a round style stands beside the words, a band gets its own strip under them, the nebula fills the page
-  if (S.settings.viz) {
+  if (vizOn()) {
     const kind = vizKind();
     if (kind === 'stage') { p.classList.add('lp-side'); $('.lp-viz', p).append(vizCanvas('')); }
     else if (kind === 'band') { p.append(el('<div class="lp-band"></div>')); $('.lp-band', p).append(vizCanvas('', 'band')); }
@@ -2036,7 +2150,7 @@ function resetLyricsView() {
 function fillLfViz(o) {
   const box = $('.lf-viz', o);
   box.innerHTML = ''; box.classList.remove('fill', 'side', 'band', 'dim'); o.classList.remove('lf-side');
-  if (!S.settings.viz || S.settings.vizFull === 'hide') return;
+  if (!vizOn() || S.settings.vizFull === 'hide') return;
   const kind = vizKind();
   if (S.settings.vizFull === 'backdrop' || kind === 'field') { box.classList.add('fill'); box.classList.toggle('dim', kind !== 'field'); box.append(vizCanvas('', 'backdrop')); }
   else if (kind === 'stage') { box.classList.add('side'); o.classList.add('lf-side'); box.append(vizCanvas('')); }
@@ -2045,7 +2159,7 @@ function fillLfViz(o) {
 function toggleLyricsFull(show) {
   let o = $('#lyr-full');
   const open = show === undefined ? !o : show;
-  const win = T.window.getCurrentWindow();
+  const win = MOBILE ? { setFullscreen: async () => {} } : T.window.getCurrentWindow();
   if (!open) {
     if (o) { o.remove(); win.setFullscreen(false).catch(() => {}); }
     rerender();
@@ -2103,7 +2217,7 @@ VIEWS.now = () => {
     p.addEventListener('click', e => { const a = e.target.closest('[data-n]')?.dataset.n; if (a === 'lib') go('library'); if (a === 'disc') go('discover'); });
     return p;
   }
-  const art = artOf(t), kind = S.settings.viz ? vizKind() : '', vinyl = kind === 'stage';
+  const art = artOf(t), kind = vizOn() ? vizKind() : '', vinyl = kind === 'stage';
   // a record, halo or crystal takes the artwork's place (the cover sits by the title); a band runs under the
   // cover; the nebula fills the page behind everything
   const p = el(`<div class="now ${vinyl ? 'vinyl' : ''}">${kind === 'field' ? '<div class="np-field"></div>' : ''}<div class="np-left">${vinyl ? '<div class="np-deck"></div>' : `<div class="np-art"></div>
@@ -2631,7 +2745,7 @@ VIEWS.settings = () => {
   </div>
   <div class="glass set-group"><h3>Discover and privacy</h3>
     ${row('Region for charts', 'Apple Music chart country used for “Trending in your region”', `<select class="field" data-region aria-label="Region">${REGIONS.map(([c, n]) => `<option value="${c}" ${region() === c ? 'selected' : ''}>${n}</option>`).join('')}</select>`)}
-    ${row('Use my listening for recommendations', 'Plays and likes stay on this computer; only artist names are looked up on Deezer', tg('useHistory'))}
+    ${row('Use my listening for recommendations', 'Plays and likes stay on this device; only artist names are looked up on Deezer', tg('useHistory'))}
     ${row('Listening history', 'Play counts and “recently played”', `<button class="btn sm danger" data-priv="history">Clear</button>`)}
     ${row('Import history', '', `<button class="btn sm" data-priv="imports">Clear</button>`)}
   </div>
@@ -2698,7 +2812,7 @@ VIEWS.settings = () => {
     ${row('App data folder', esc(info.data_dir || ''), `<button class="btn sm" data-open="data">Open</button>`)}
   </div>
   <p class="faint" style="font-size:12px">Shortcuts: <kbd>Space</kbd> play/pause · <kbd>Ctrl</kbd>+<kbd>←</kbd>/<kbd>→</kbd> previous/next · <kbd>←</kbd>/<kbd>→</kbd> seek 5s · <kbd>M</kbd> mute · <kbd>L</kbd> full-screen lyrics · <kbd>Ctrl</kbd>+<kbd>F</kbd> search</p></div>`);
-  fillSinks($('[data-sink]', p));
+  if (MOBILE) trimSettings(p); else fillSinks($('[data-sink]', p));
   const pick = (btn, attr) => $$(`[${attr}]`, btn.parentElement).forEach(b => { const on = b === btn; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
   // Every control updates itself in place: the page is not rebuilt, so nothing jumps or resets.
   p.addEventListener('click', async e => {
@@ -2803,7 +2917,7 @@ VIEWS.settings = () => {
   };
   $('[data-region]', p).onchange = e => { set('region', e.target.value); S.disc = null; };
   const pc = $('[data-preview]', p);
-  if (s.viz) { vizTargets.add(pc); requestAnimationFrame(vizKick); }
+  if (vizOn()) { vizTargets.add(pc); requestAnimationFrame(vizKick); }
   return p;
 };
 const AUDIO_HINT = 'MP3, M4A, AAC, FLAC, WAV, OGG, Opus, WebM';
@@ -3012,9 +3126,10 @@ function wireChrome() {
     else { said(code === 4 ? ': the stream is not available right now' : ''); checkNet(); }
     if (S.qi + 1 < S.queue.length) setTimeout(() => { if (token === S.loadToken) next(); }, 1200);
   });
-  setInterval(() => { if (!audio.paused) saveQueue(); }, 5000);
+  setInterval(() => { if (!audio.paused) saveQueue(); }, NATIVE ? 15000 : 5000);
+  if (NATIVE) wireNative();
 
-  if ('mediaSession' in navigator) {
+  if (!NATIVE && 'mediaSession' in navigator) {
     const ms = navigator.mediaSession;
     ms.setActionHandler('play', togglePlay);
     ms.setActionHandler('pause', togglePlay);
@@ -3095,12 +3210,14 @@ async function init() {
   // 2.6 layout: once, move to the side rail and the full-width player bar (both can be changed back in Settings)
   if (!S.settings.ui26) { S.settings.playerCollapsed = true; S.settings.navPos = 'side'; set('ui26', true); }
   applyAppearance();
-  $('#app').classList.toggle('collapsed', !!S.settings.playerCollapsed);
+  $('#app').classList.toggle('collapsed', MOBILE || !!S.settings.playerCollapsed);
   if (S.settings.libSortSaved) S.libSort = S.settings.libSortSaved;
   bootStep(0.3, 'Reading settings');
   S.info = await invoke('app_info').catch(() => ({}));
   if (S.info.recovered) infoBox('Your library was repaired', `<p>The library file couldn't be read, so Frost started a fresh one. The old file was kept here, untouched:</p><p class="faint" style="word-break:break-all">${esc(S.info.recovered)}</p><p>Your music files were not changed. Rescan your music folders to rebuild the library.</p>`);
-  if (!S.settings.downloadDir) set('downloadDir', (S.info.music_dir || S.info.data_dir || '') + '\\Frost Downloads');
+  // a phone has one place for them, and iOS moves it with every update
+  if (MOBILE) { const d = `${S.info.data_dir}/Downloads`; if (S.info.data_dir && S.settings.downloadDir !== d) set('downloadDir', d); }
+  else if (!S.settings.downloadDir) set('downloadDir', (S.info.music_dir || S.info.data_dir || '') + '\\Frost Downloads');
   S.audioBase = new URLSearchParams(location.search).get('audio') || await invoke('audio_base').catch(() => '');
   try { S.history = JSON.parse(await invoke('state_get', { key: 'search_history' }) || '[]'); } catch { }
   bootStep(0.55, 'Loading your library');
@@ -3127,6 +3244,11 @@ async function init() {
       }
     } catch { }
   }
+  if (NATIVE) {
+    // Android may have rebuilt the page while the music kept playing: carry on with that song
+    const k = await audio.adopt(), i = k ? FrostNative.locate(S.queue, S.qi, k) : -1;
+    if (i >= 0) { S.qi = i; S.pendingStart = 0; audio.dataset.id = String(S.queue[i]); }
+  }
   renderPlayer(); tick();
   try { for (const j of await invoke('dl_list')) S.jobs.set(j.id, j); } catch { }
   invoke('dl_limit', { n: S.settings.dlConcurrent }).catch(() => {});
@@ -3138,9 +3260,11 @@ async function init() {
   T.event.listen('scan', e => { const { done, total } = e.payload; progress(total ? done / total : 0.05); });
   go('home', null, false);
   bootStep(1, 'Ready'); bootDone();
-  addEventListener('online', checkNet); addEventListener('offline', checkNet);
+  addEventListener('online', () => checkNet()); addEventListener('offline', () => checkNet());
+  if (MOBILE) document.addEventListener('visibilitychange', () => { if (!document.hidden) checkNet(); });
   checkNet();
-  if (S.settings.autoUpdate) setTimeout(() => checkUpdate(true), 12000);
+  if (S.settings.autoUpdate && !MOBILE) setTimeout(() => checkUpdate(true), 12000);
+  if (MOBILE) { mobileReady(); if (S.settings.autoScan && S.settings.musicDirs.length) scan(S.settings.musicDirs, true); return; }
   if (S.settings.startMax) T.window.getCurrentWindow().maximize().catch(() => {});
   // one place decides whether the window can be seen: the visualizer, word-synced lyrics and snowfall all ask offScreen()
   { const mw = T.window.getCurrentWindow(), onWin = async () => {

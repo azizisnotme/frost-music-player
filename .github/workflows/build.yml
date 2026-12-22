@@ -58,9 +58,7 @@ jobs:
         shell: pwsh
         run: |
           Get-ChildItem dist -Filter *.js | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE) { exit 1 } }
-          node tests/lyrics-sync.test.js
-          node tests/dsp.test.js
-          node tests/radio.test.js
+          Get-ChildItem tests -Filter *.test.js | ForEach-Object { node $_.FullName; if ($LASTEXITCODE) { exit 1 } }
 
       - name: Tag matches the app version
         if: startsWith(github.ref, 'refs/tags/v')

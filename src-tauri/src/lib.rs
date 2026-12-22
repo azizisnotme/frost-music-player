@@ -552,14 +552,26 @@ fn cache_orphans(app: AppHandle, lib: State<'_, Lib>, remove: bool) -> Result<Or
 /// `navigator.onLine` only knows whether an adapter is up, not whether anything is reachable.
 #[tauri::command]
 async fn net_check(engine: State<'_, Shared>) -> Result<bool, String> {
-    let r = engine
-        .http
-        .head("https://api.deezer.com/")
-        .timeout(std::time::Duration::from_secs(4))
-        .send()
-        .await;
-    Ok(r.is_ok())
+    // independent services, so one that is down or blocked isn't mistaken for having no internet;
+    // the first answer settles it
+    const HOSTS: [&str; 3] = [
+        "https://www.gstatic.com/generate_204",
+        "https://api.deezer.com/",
+        "https://cloudflare.com/cdn-cgi/trace",
+    ];
+    let mut asks = tokio::task::JoinSet::new();
+    for url in HOSTS {
+        let rq = engine.http.head(url).timeout(NET_CHECK_TIMEOUT);
+        asks.spawn(async move { rq.send().await.is_ok() });
+    }
+    while let Some(r) = asks.join_next().await {
+        if matches!(r, Ok(true)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
+const NET_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[tauri::command]
 fn library_duplicates(lib: State<'_, Lib>) -> Result<Vec<Vec<i64>>, String> {
@@ -1585,6 +1597,8 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_localhost::Builder::new(port).build());
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_frost_player::init());
     builder
         .setup(move |app| {
             let dir = app
@@ -1621,6 +1635,19 @@ pub fn run() {
                     .map(|a| a.to_string_lossy().into_owned())
                     .unwrap_or_default(),
             ));
+            // iOS gives the app a new container path with every update: the files move along, so the
+            // stored paths must too
+            #[cfg(target_os = "ios")]
+            if let Some(home) = app
+                .path()
+                .document_dir()
+                .ok()
+                .and_then(|d| d.parent().map(Path::to_path_buf))
+            {
+                if let Err(e) = lib.follow_container(&home.to_string_lossy()) {
+                    frost_core::log::line("boot", &format!("container paths: {e}"));
+                }
+            }
             let lib = Arc::new(lib);
             let _ = app
                 .asset_protocol_scope()

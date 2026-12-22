@@ -1226,8 +1226,6 @@ canvas.viz.v3.ease { transition: transform .45s var(--ease); }
 
 /* offline: songs that need the internet are dimmed, and the window says it is offline */
 .r.nonet { opacity: .42; }
-body.offline::after { content: 'Offline'; position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 50; pointer-events: none;
-  padding: 4px 12px; border-radius: 99px; font-size: 12px; font-weight: 600; background: var(--panel-2, #222); color: var(--muted); border: 1px solid var(--line-2); }
 
 /* queue: autoplay section */
 .radio .block-head { display: flex; align-items: center; gap: 10px; }
@@ -1591,3 +1589,163 @@ canvas.viz.preview.tall { height: 280px; }
 .sync-state.error i { background: var(--danger); box-shadow: 0 0 8px var(--danger); }
 .sync-state.error { color: var(--danger); }
 @keyframes syncpulse { to { opacity: .35; } }
+
+/* ---------- connection line (dist/net.js): above the player, blocks nothing ---------- */
+#net { position: fixed; left: 50%; bottom: calc(100px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 50; display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 24px); padding: 7px 8px 7px 14px; border-radius: 999px; font-size: 13px; color: var(--muted); background: var(--panel-solid); border: 1px solid var(--line-2); box-shadow: 0 14px 34px -14px rgba(0, 0, 0, .7); animation: fade .2s; }
+#net > svg { width: 16px; height: 16px; flex: none; color: var(--faint); }
+#net span { min-width: 0; }
+#net [data-n="retry"] { font-weight: 650; color: var(--accent); padding: 4px 8px; border-radius: 8px; }
+#net [data-n="retry"]:disabled { opacity: .45; }
+#toasts .toast { pointer-events: auto; cursor: pointer; }
+.modal { max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow: auto; overscroll-behavior: contain; }
+
+/* ---------- phones and tablets (dist/mobile.js adds .mobile): touch sizes, tab bar, full-screen player ---------- */
+:root.mobile { --row: 60px; --safe-t: env(safe-area-inset-top); --safe-b: env(safe-area-inset-bottom); --safe-l: env(safe-area-inset-left); --safe-r: env(safe-area-inset-right); -webkit-text-size-adjust: 100%; }
+:root.mobile body { overscroll-behavior: none; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+:root.mobile input, :root.mobile textarea { user-select: text; -webkit-user-select: text; }
+:root.mobile button { touch-action: manipulation; }
+:root.mobile #app, :root.mobile #app.collapsed { display: flex; flex-direction: column; gap: 0; height: 100vh; height: 100dvh; padding: var(--safe-t) var(--safe-r) 0 var(--safe-l); }
+:root.mobile #player, :root.mobile #top .win, :root.mobile #top .drag, :root.mobile #top > [data-go], :root.mobile #snow { display: none; }
+:root.mobile #main { display: contents; }
+:root.mobile #top { order: 0; padding: 8px 8px 8px 14px; gap: 6px; }
+:root.mobile #top .search { flex: 1; max-width: none; width: auto; min-width: 0; margin: 0; visibility: visible !important; }
+:root.mobile #top .search input { font-size: 16px; }   /* smaller makes iOS zoom in on focus */
+:root.mobile .suggest { position: fixed; left: calc(10px + var(--safe-l)); right: calc(10px + var(--safe-r)); top: calc(60px + var(--safe-t)); width: auto; max-height: 55dvh; overflow: auto; }
+:root.mobile #view { order: 1; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+:root.mobile #view > .page { padding: 12px 16px 28px; }
+:root.mobile #mini-bar { order: 2; }
+:root.mobile #bottom { order: 3; }
+
+/* tab bar */
+:root.mobile #bottom { padding: 4px 6px calc(4px + var(--safe-b)); gap: 0; background: color-mix(in srgb, var(--bg) 88%, transparent); border-top: 1px solid var(--line); }
+:root.mobile #bottom > button { display: none !important; }
+:root.mobile #bottom > #tabs { flex: 1; display: flex; justify-content: space-around; gap: 0; max-width: 620px; border: 0; }
+:root.mobile #bottom > #tabs .tab { flex: 1; min-width: 0; min-height: 50px; padding: 6px 2px; font-size: 11px; justify-content: center; align-items: center; }
+:root.mobile #bottom > #tabs .tab span { display: block; }
+:root.mobile #bottom > #tabs .tab svg { width: 23px; height: 23px; }
+:root.mobile #tabs .tab.rail-only { display: none; }
+
+/* mini player: cover, title, play, next; the line on top is the position */
+:root.mobile #mini-bar, :root.mobile #app.collapsed #mini-bar { display: flex; align-items: center; gap: 8px; margin: 0 8px 6px; padding: 8px 6px 8px 8px; border: 1px solid var(--line); border-radius: 16px; background: color-mix(in srgb, var(--panel-solid) 94%, transparent); box-shadow: 0 10px 28px -16px rgba(0, 0, 0, .8); position: relative; overflow: hidden; }
+:root.mobile #mini-bar .mb-info { flex: 1; min-width: 0; gap: 10px; }
+:root.mobile #mini-bar .mb-art { width: 44px; height: 44px; border-radius: 10px; }
+:root.mobile #mini-bar .mb-center { flex: none; display: block; }
+:root.mobile #mini-bar .mb-ctl { gap: 2px; }
+:root.mobile #mini-bar .mb-ctl .ib, :root.mobile #mini-bar .mb-play { width: 44px; height: 44px; }
+:root.mobile #mb-shuffle, :root.mobile #mb-repeat, :root.mobile #mb-prev, :root.mobile #mb-fav, :root.mobile .mb-side, :root.mobile .mb-seek span { display: none !important; }
+:root.mobile #mini-bar .mb-seek { position: absolute; left: 12px; right: 12px; bottom: 0; max-width: none; width: auto; pointer-events: none; }
+:root.mobile #mini-bar .mb-prog, :root.mobile #mini-bar .mb-prog:hover { height: 2px; }
+
+/* full-screen player */
+:root.mobile #mini-x { inset: 0 !important; width: auto; max-width: none; max-height: none; height: 100dvh; border: 0; border-radius: 0; padding: calc(10px + var(--safe-t)) calc(22px + var(--safe-r)) calc(18px + var(--safe-b)) calc(22px + var(--safe-l)); gap: 14px; z-index: 60; background: radial-gradient(120% 60% at 50% 0, color-mix(in srgb, var(--accent) 20%, var(--bg)), var(--bg) 70%); backdrop-filter: none; -webkit-backdrop-filter: none; animation: sheetIn .26s var(--ease); touch-action: none; }
+@keyframes sheetIn { from { transform: translateY(40%); opacity: 0; } }
+:root.mobile.no-anim #mini-x { animation: none; }
+:root.mobile #mini-x[hidden] { display: none; }
+:root.mobile .mx-drag { flex: none; cursor: default; }
+:root.mobile .mx-drag .ib { width: 44px; height: 44px; }
+:root.mobile #mx-pop, :root.mobile .mx-viz { display: none; }
+:root.mobile .mx-art { flex: 0 1 auto; width: min(100%, 52dvh); height: auto; min-height: 0; max-width: 460px; margin: auto; border-radius: 22px; box-shadow: 0 34px 70px -34px rgba(0, 0, 0, .9); }
+:root.mobile .mx-meta { flex: none; }
+:root.mobile .mx-meta .mx-t { font-size: 21px; }
+:root.mobile .mx-meta .mx-a { font-size: 15px; }
+:root.mobile #mx-fav { width: 46px; height: 46px; }
+:root.mobile #mini-x .seek { flex: none; }
+:root.mobile #mini-x .controls { flex: none; justify-content: space-between; max-width: 420px; width: 100%; margin: 0 auto; }
+:root.mobile #mini-x .controls .ib { width: 52px; height: 52px; }
+:root.mobile #mini-x .controls .ib svg { width: 26px; height: 26px; }
+:root.mobile #mini-x .controls .play { width: 72px; height: 72px; }
+:root.mobile .mx-foot { flex: none; min-height: 48px; }
+:root.mobile .mx-foot .ib { width: 44px; height: 44px; flex: none; }
+:root.mobile #mx-lyric { flex: 1; min-width: 0; text-align: center; }
+:root.mobile .range { height: 28px; }
+
+/* lists: everything a mouse finds by hovering is always there */
+:root.mobile .songs .head { display: none; }
+:root.mobile .songs .r, :root.mobile .songs.no-album .r { grid-template-columns: minmax(0, 1fr) auto 44px !important; gap: 6px; padding: 0 0 0 4px; }
+:root.mobile .songs .r .n, :root.mobile .songs .r .c-al, :root.mobile .songs .r .fav { display: none; }
+:root.mobile .songs .r .d { font-size: 12px; }
+:root.mobile .songs .r .ib { opacity: 1; width: 44px; height: 44px; }
+:root.mobile .songs .r .th { width: 46px; height: 46px; }
+:root.mobile .songs .r:hover { background: none; }
+:root.mobile .songs .r:active { background: var(--hover); }
+:root.mobile .cat-rows .cr .ib { opacity: 1; }
+:root.mobile .cat-rows .cra, :root.mobile .cat-rows .crn { display: none; }
+:root.mobile .cat-rows, :root.mobile .cat-rows.two { grid-template-columns: minmax(0, 1fr); }
+:root.mobile .cat-rows .cr { grid-template-columns: 46px minmax(0, 1fr) auto 40px 40px; }
+:root.mobile .card .hover-play { opacity: 1; transform: none; width: 38px; height: 38px; }
+:root.mobile .card:hover { transform: none; }
+:root.mobile .shelf { grid-auto-columns: 142px; gap: 12px; margin-right: -16px; padding-right: 16px; scrollbar-width: none; }
+:root.mobile .shelf::-webkit-scrollbar { display: none; }
+
+/* pages */
+:root.mobile .hero { flex-direction: column; align-items: center; text-align: center; gap: 16px; padding: 18px 14px; }
+:root.mobile .hero .cover { width: min(56vw, 240px); height: min(56vw, 240px); }
+:root.mobile .hero h1 { font-size: 26px; overflow-wrap: anywhere; }
+:root.mobile .hero .actions { justify-content: center; }
+:root.mobile .room { padding: 18px; margin-bottom: 18px; grid-template-columns: 1fr; }
+:root.mobile .room-sleeve, :root.mobile .room-stats { display: none; }
+:root.mobile .set { flex-wrap: wrap; gap: 10px 14px; }
+:root.mobile .set .lbl { flex: 1 1 180px; min-width: 0; }
+:root.mobile .set .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+:root.mobile .set .num-ctl { flex: 1 1 100%; }
+:root.mobile .set-group { padding-left: 14px; padding-right: 14px; }
+:root.mobile .field { font-size: 16px; min-height: 42px; }
+:root.mobile .btn { min-height: 42px; }
+:root.mobile .btn.sm { min-height: 36px; }
+:root.mobile .toolbar { gap: 8px; }
+:root.mobile .dl-layout, :root.mobile .now { grid-template-columns: minmax(0, 1fr); }
+:root.mobile .dl-panel, :root.mobile .fpanel { position: static; max-height: none; }
+:root.mobile .lyrics .ln { font-size: 25px; }
+:root.mobile #lyr-full { padding: var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l); }
+:root.mobile #lyr-full.idle .lf-top, :root.mobile #lyr-full.idle .lf-prog { opacity: 1; }
+:root.mobile #lyr-full .lyr-off, :root.mobile #lyr-full .lyr-src, :root.mobile #lyr-full [data-lf="prev"] { display: none !important; }
+:root.mobile .lyr-src { display: none; }
+
+:root.mobile .page-head { gap: 10px; margin-bottom: 14px; }
+:root.mobile .page-head .grow { flex: 1 1 100%; }
+:root.mobile .page-head > .btn { flex: 1 1 auto; justify-content: center; padding: 0 12px; font-size: 13px; }
+:root.mobile .page-head > .btn[data-do="scan"] { display: none; }
+:root.mobile .toolbar { display: block; }
+:root.mobile .toolbar .seg, :root.mobile #lib-tools { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+:root.mobile .toolbar .seg > button, :root.mobile #lib-tools > * { flex: none; }
+:root.mobile #lib-tools { margin-top: 10px; }
+
+:root.mobile .explore-hero { padding: 16px; }
+:root.mobile .xh-search { display: none; }   /* the search box is right above it */
+:root.mobile .search-filters { gap: 10px; }
+:root.mobile .search-filters .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+:root.mobile .search-filters .chip { flex: none; }
+:root.mobile .search-filters .spacer, :root.mobile .search-filters .range2 { display: none; }
+
+/* menus and dialogs come up from the bottom, near the thumb */
+:root.mobile .menu { left: calc(10px + var(--safe-l)) !important; right: calc(10px + var(--safe-r)); top: auto !important; bottom: calc(10px + var(--safe-b)); max-width: 520px; margin: 0 auto; max-height: 70dvh; overflow: auto; overscroll-behavior: contain; box-shadow: 0 0 0 100vmax rgba(3, 6, 15, .5), 0 24px 60px -15px rgba(0, 0, 0, .7); }
+:root.mobile .menu button { min-height: 48px; font-size: 15px; }
+:root.mobile .scrim { padding: calc(12px + var(--safe-t)) 12px calc(12px + var(--safe-b)); backdrop-filter: none; -webkit-backdrop-filter: none; }
+:root.mobile .modal { width: min(480px, 100%); max-height: 100%; }
+:root.mobile #toasts { left: 12px; right: 12px; bottom: calc(146px + var(--safe-b)); align-items: center; }
+:root.mobile #net { bottom: calc(142px + var(--safe-b)); width: max-content; }
+
+/* blur is the most expensive thing a phone draws: one still backdrop keeps the frosted look */
+:root.mobile .glass, :root.mobile .modal, :root.mobile .menu { backdrop-filter: none; -webkit-backdrop-filter: none; }
+:root.mobile .set-group.glass, :root.mobile .acct .glass { background: color-mix(in srgb, var(--panel-solid) 72%, transparent); }
+
+/* sideways, and tablets */
+@media (orientation: landscape) and (max-height: 560px) {
+  :root.mobile #mini-x:not([hidden]) { display: grid; grid-template-columns: min(74dvh, 42vw) minmax(0, 1fr); grid-template-rows: auto 1fr auto auto auto auto 1fr; column-gap: 28px; row-gap: 6px; padding-top: calc(4px + var(--safe-t)); padding-bottom: calc(8px + var(--safe-b)); }
+  :root.mobile .mx-drag { grid-column: 1 / -1; grid-row: 1; }
+  :root.mobile .mx-art { grid-column: 1; grid-row: 2 / -1; width: 100%; max-height: 100%; height: auto; margin: 0; align-self: center; }
+  :root.mobile .mx-meta { grid-column: 2; grid-row: 3; } :root.mobile #mini-x .seek { grid-column: 2; grid-row: 4; } :root.mobile #mini-x .controls { grid-column: 2; grid-row: 5; } :root.mobile .mx-foot { grid-column: 2; grid-row: 6; }
+  :root.mobile #mini-x .controls .play { width: 58px; height: 58px; }
+  :root.mobile #bottom > #tabs .tab { min-height: 40px; flex-direction: row; gap: 6px; padding: 2px; }
+  :root.mobile #bottom > #tabs .tab svg { width: 20px; height: 20px; }
+  :root.mobile #mini-bar, :root.mobile #app.collapsed #mini-bar { padding-top: 4px; padding-bottom: 4px; }
+  :root.mobile #toasts, :root.mobile #net { bottom: calc(112px + var(--safe-b)); }
+}
+@media (min-width: 700px) and (min-height: 561px) {
+  :root.mobile #view > .page { padding: 18px 28px 32px; }
+  :root.mobile .shelf { grid-auto-columns: 172px; }
+  :root.mobile .songs .r { grid-template-columns: minmax(0, 2fr) minmax(0, 1.2fr) auto 44px !important; }
+  :root.mobile .songs .r .c-al { display: block; }
+  :root.mobile .songs.no-album .r .c-al { display: none; } :root.mobile .songs.no-album .r { grid-template-columns: minmax(0, 1fr) auto 44px !important; }
+  :root.mobile .hero { flex-direction: row; text-align: left; align-items: flex-end; } :root.mobile .hero .cover { width: 200px; height: 200px; } :root.mobile .hero .actions { justify-content: flex-start; }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "tauri-plugin-frost-player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Frost's phone player: Media3 on Android, AVPlayer on iOS, with background play and lock-screen controls"
+links = "tauri-plugin-frost-player"
+
+[dependencies]
+tauri = { version = "2", default-features = false }
+serde = { version = "1", features = ["derive"] }
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

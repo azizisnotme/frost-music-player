@@ -240,7 +240,7 @@ function startView(st) {
     const pv = e.target.closest('[data-prov]'); if (pv) { const x = PROVIDERS.find(z => z.id === pv.dataset.prov); st.provSel = x.id; st.tab = x.tab; rerender(); return; }
     if (e.target.closest('[data-go-url]')) goUrl();
     if (e.target.closest('[data-go-text]')) goText();
-    if (e.target.closest('[data-pick]')) { const f = await invoke('pick_files', { kind: 'playlist' }).catch(fail); if (f && f.length) importFiles(f); }
+    if (e.target.closest('[data-pick]')) { const f = await pickPlaylists(); if (f && f.length) importFiles(f); }
     if (e.target.closest('[data-folder]')) importFolder();
   });
   const goUrl = () => { const v = $('#imp-url', n).value.trim(); st.url = v; if (!/^https?:\/\//i.test(v)) { st.error = 'Paste a full link starting with https://'; rerender(); return; } analyze({ kind: 'url', value: v }); };
@@ -349,7 +349,7 @@ function helpView(st) {
   n.addEventListener('click', async e => {
     const t = e.target.closest('[data-t]')?.dataset.t; if (!t) return;
     st.stage = 'start'; st.tab = t === 'back' ? 'link' : t;
-    if (t === 'file') { const f = await invoke('pick_files', { kind: 'playlist' }).catch(fail); if (f && f.length) { importFiles(f); return; } }
+    if (t === 'file') { const f = await pickPlaylists(); if (f && f.length) { importFiles(f); return; } }
     rerender();
   });
   return n;

@@ -881,8 +881,8 @@ pub async fn run_once(app: &AppHandle) {
             meta.error = e.to_string();
             "offline"
         }
-        Err(Fail::Server(e)) if e.code() == "unauthorized" => {
-            meta.error = account::fail(&base, e);
+        Err(Fail::Server(e)) if e.ends_session() => {
+            meta.error = account::fail(&lib, &base, e);
             "signed_out"
         }
         Err(Fail::Server(e)) => {

@@ -28,6 +28,13 @@ impl Error {
         }
     }
 }
+impl Error {
+    /// The server refused this session. Anything else (no answer, a server fault, rate limiting, a
+    /// Wi-Fi sign-in page answering in its place) says nothing about whether the session is valid.
+    pub fn ends_session(&self) -> bool {
+        matches!(self, Error::Api { status: 401, error, .. } if error == "unauthorized")
+    }
+}
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -71,6 +78,8 @@ impl Client {
         let base = check_base(base)?;
         let http = reqwest::Client::builder()
             .user_agent(concat!("Frost/", env!("CARGO_PKG_VERSION")))
+            // no connection fails quickly; a slow answer still gets its time
+            .connect_timeout(std::time::Duration::from_secs(8))
             .timeout(std::time::Duration::from_secs(20))
             .https_only(base.starts_with("https://"))
             .build()
@@ -295,6 +304,20 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_refusal_from_the_server_ends_a_session() {
+        let api = |status, error: &str| Error::Api {
+            status,
+            error: error.into(),
+            message: String::new(),
+        };
+        assert!(api(401, "unauthorized").ends_session());
+        assert!(!api(401, "http").ends_session()); // a proxy or Wi-Fi sign-in page
+        assert!(!api(503, "http").ends_session());
+        assert!(!api(429, "rate").ends_session());
+        assert!(!Error::Offline("timeout".into()).ends_session());
+    }
 
     #[test]
     fn only_https_or_this_computer() {

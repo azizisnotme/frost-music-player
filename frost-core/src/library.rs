@@ -586,6 +586,38 @@ impl Library {
             .map_err(|_| anyhow!("library lock poisoned"))
     }
 
+    /// Rewrites stored paths when the folder the app lives in has moved (iOS does this with every
+    /// update). `home` is remembered; when it differs from last time, paths below the old one follow.
+    pub fn follow_container(&self, home: &str) -> Result<usize> {
+        const KEY: &str = "container.home";
+        let was = self.state_get(KEY)?.unwrap_or_default();
+        if was == home {
+            return Ok(0);
+        }
+        let mut n = 0;
+        if !was.is_empty() {
+            let (from, to) = (format!("{was}/"), format!("{home}/"));
+            let mut db = self.db()?;
+            let tx = db.transaction()?;
+            for (table, col) in [
+                ("tracks", "path"),
+                ("tracks", "art"),
+                ("offline_files", "path"),
+            ] {
+                n += tx.execute(
+                    &format!(
+                        "UPDATE OR IGNORE {table} SET {col} = ?2 || substr({col}, length(?1) + 1)
+                         WHERE substr({col}, 1, length(?1)) = ?1"
+                    ),
+                    [&from, &to],
+                )?;
+            }
+            tx.commit()?;
+        }
+        self.state_set(KEY, home)?;
+        Ok(n)
+    }
+
     pub fn art_dir(&self) -> &Path {
         &self.art_dir
     }
@@ -1375,6 +1407,28 @@ fn moved_to(tx: &rusqlite::Transaction, old: &str, fresh: &[&String]) -> Result<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn paths_follow_a_moved_container_and_nothing_else_does() {
+        let lib = Library::memory(std::env::temp_dir()).unwrap();
+        lib.db()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO tracks (id, path, art) VALUES
+                   (1, '/c/AAA/Documents/a.mp3', '/c/AAA/Library/art/1.jpg'),
+                   (2, '/c/AAAB/b.mp3', '');
+                 INSERT INTO tracks (id, kind, path) VALUES (3, 'yt', 'dQw4w9WgXcQ');",
+            )
+            .unwrap();
+        assert_eq!(lib.follow_container("/c/AAA").unwrap(), 0); // first run: only remembered
+        assert_eq!(lib.follow_container("/c/AAA").unwrap(), 0);
+        assert_eq!(lib.follow_container("/c/BBB").unwrap(), 2);
+        let t = lib.get(1).unwrap().unwrap();
+        assert_eq!(t.path, "/c/BBB/Documents/a.mp3");
+        assert_eq!(t.art, "/c/BBB/Library/art/1.jpg");
+        assert_eq!(lib.get(2).unwrap().unwrap().path, "/c/AAAB/b.mp3");
+        assert_eq!(lib.get(3).unwrap().unwrap().path, "dQw4w9WgXcQ");
+    }
+
     #[test]
     fn playability_names_the_reason() {
         let d = std::env::temp_dir().join(format!("frost-play-{}", std::process::id()));

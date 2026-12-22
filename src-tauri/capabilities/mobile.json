@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "mobile",
+  "description": "The phone player (Android and iOS only)",
+  "platforms": ["android", "iOS"],
+  "windows": ["main"],
+  "permissions": ["frost-player:default"]
+}

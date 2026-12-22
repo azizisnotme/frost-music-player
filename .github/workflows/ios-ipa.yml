@@ -53,3 +53,54 @@ jobs:
           path: src-tauri/gen/apple/build/**/*.ipa
           if-no-files-found: error
           retention-days: 14
+
+  # started by hand: runs the app in an iPhone simulator and keeps a screenshot and its log
+  simulator:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install the Tauri CLI and XcodeGen
+        run: |
+          npm install -g @tauri-apps/cli@2.13.0
+          brew install xcodegen
+
+      - name: Generate the Xcode project
+        run: tauri ios init --ci
+
+      - name: Give bindgen the simulator headers
+        run: echo "BINDGEN_EXTRA_CLANG_ARGS_x86_64_apple_ios=--target=x86_64-apple-ios14.0-simulator --sysroot=$(xcrun --sdk iphonesimulator --show-sdk-path)" >> "$GITHUB_ENV"
+
+      - name: Build for the simulator
+        run: tauri ios build --debug --target x86_64 --ci
+
+      - name: Run it
+        run: |
+          set -e
+          mkdir -p shots
+          APP=$(find src-tauri/gen/apple/build ~/Library/Developer/Xcode/DerivedData -name '*.app' -type d 2>/dev/null | grep -v Index | head -1)
+          echo "app: $APP"
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print(next(d['udid'] for r,l in json.load(sys.stdin)['devices'].items() if 'iOS' in r for d in l if 'iPhone' in d['name']))")
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl launch "$UDID" app.frost.desktop
+          sleep 40
+          xcrun simctl io "$UDID" screenshot shots/home.png
+          xcrun simctl spawn "$UDID" log show --last 2m --style compact --predicate 'process CONTAINS[c] "frost"' > shots/app.log || true
+          # still running after 40 seconds
+          xcrun simctl spawn "$UDID" launchctl list | grep app.frost.desktop
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frost-ios-simulator
+          path: shots
+          retention-days: 14

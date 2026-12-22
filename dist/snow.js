@@ -8,7 +8,7 @@
 (function () {
   let cv = null, ctx = null, raf = 0, tick = 0, last = 0, w = 0, h = 0;
   const flakes = [];
-  const wanted = () => !!S.settings && S.settings.snow !== false && S.settings.animations !== false && !reduceMotion() && !offScreen();   // reduceMotion(), offScreen(): app.js
+  const wanted = () => !MOBILE && !!S.settings && S.settings.snow !== false && S.settings.animations !== false && !reduceMotion() && !offScreen();   // reduceMotion(), offScreen(): app.js
   function flake(anywhere) {
     const r = 0.6 + Math.random() ** 2 * 2.1;
     return { x: Math.random() * w, y: anywhere ? Math.random() * h : -6, r, vy: 9 + r * 8, vx: (Math.random() - 0.5) * 6, ph: Math.random() * 6.283, a: 0.22 + Math.random() * 0.42 };

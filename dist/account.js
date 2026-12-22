@@ -28,21 +28,47 @@ function acctPassError(p, name, confirm) {
 }
 
 function acct() { if (!S.acct) S.acct = { stage: '', status: null, sessions: null, code: '', err: '', busy: false, checked: false }; return S.acct; }
-async function acctRefresh() {
-  const A = acct();
-  A.status = await invoke('account_status').catch(e => ({ username: null, offline: false, error: String(e) }));
-  if (A.status.username) {
-    if (!['code'].includes(A.stage)) A.stage = 'home';
-    A.sessions = await invoke('account_sessions').catch(() => null);
-    A.users = A.status.admin ? await invoke('account_admin_users').catch(() => null) : null;
-    S.sync = await invoke('sync_status').catch(() => null);
-  } else if (!['create', 'login', 'recover', 'code'].includes(A.stage)) A.stage = 'welcome';
+function acctStatus(st) {
+  const A = acct(), was = A.status;
+  A.status = st;
+  if (st.username) { if (A.stage !== 'code') A.stage = 'home'; }
+  else {
+    if (was && was.username && st.expired) toast('Your sign-in has ended on the server. Your music and playlists on this device are untouched.', true);
+    A.sessions = A.users = null;
+    if (!['create', 'login', 'recover', 'code'].includes(A.stage)) A.stage = st.expired ? 'login' : 'welcome';
+    if (st.expired && !A.name) A.name = st.expired;
+  }
   acctBadge();
+}
+/** Who is signed in according to this device: instant, and works offline. */
+async function acctLocal() {
+  acctStatus(await invoke('account_status', { local: true }).catch(e => ({ username: null, offline: false, error: String(e) })));
+  S.sync = await invoke('sync_status').catch(() => null);
+}
+let acctAsking = null;
+/** Asks the server to confirm, and loads what only it knows. No answer changes nothing here. */
+function acctRefresh() {
+  if (!acctAsking) acctAsking = (async () => {
+    const A = acct();
+    if (!A.status) await acctLocal();
+    const st = await invoke('account_status').catch(() => null);
+    if (st) acctStatus(st);
+    if (A.status.username && !A.status.offline) {
+      [A.sessions, A.users] = await Promise.all([
+        invoke('account_sessions').catch(() => null),
+        A.status.admin ? invoke('account_admin_users').catch(() => null) : null,
+      ]);
+    }
+    S.sync = await invoke('sync_status').catch(() => S.sync);
+  })().finally(() => { acctAsking = null; });
+  return acctAsking;
 }
 function acctBadge() {
   const b = $('#b-account'), u = S.acct?.status?.username;
   if (b) { b.classList.toggle('signed', !!u); b.title = u ? `Account: ${u}` : 'Account'; }
 }
+// back online: confirm the sign-in and send what waited here
+window.netBack = () => { acctRefresh().then(() => { if (S.acct.stage === 'home') acctRedraw(); if (S.sync && S.sync.enabled) invoke('sync_now').then(y => { S.sync = y; syncRedraw(); }, () => {}); }).catch(() => {}); };
 function acctRedraw() { if (S.route.v === 'account') rerender(); }
 
 const ago = t => { const s = Date.now() / 1000 - t; return s < 90 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`; };
@@ -50,11 +76,12 @@ const day = t => new Date(t * 1000).toLocaleDateString(undefined, { year: 'numer
 
 VIEWS.account = () => {
   const A = acct();
-  if (!A.status) { acctRefresh().then(acctRedraw); return page(`<div class="acct"><div class="acct-hero glass"><div class="acct-mark"><img src="logo.png" alt=""></div><h1>Frost account</h1><p class="lead">Checking…</p></div></div>`); }
+  if (!A.status) { acctLocal().then(() => { acctRedraw(); acctRefresh().then(() => { if (A.stage === 'home') acctRedraw(); }); }); return page(`<div class="acct"><div class="acct-hero glass"><div class="acct-mark"><img src="logo.png" alt=""></div><h1>Frost account</h1><p class="lead">Checking…</p></div></div>`); }
   const st = A.status;
-  const err = A.err ? `<div class="note err" role="alert">${esc(A.err)}</div>` : '';
+  const err = `<div class="note err" role="alert" data-err ${A.err ? '' : 'hidden'}>${esc(A.err)}</div>`;
+  const nonet = S.net ? '' : '<div class="note">You’re offline. Signing in and creating an account need the internet; your music doesn’t.</div>';
   const pw = (name, label, auto) => `<label class="acct-f"><span>${label}</span><div class="acct-pw"><input class="field" type="password" name="${name}" autocomplete="${auto}" maxlength="256" spellcheck="false"><button type="button" class="ib sm" data-peek title="Show" aria-label="Show password" data-icon="eye"></button></div></label>`;
-  const user = auto => `<label class="acct-f"><span>Username</span><input class="field" name="username" autocomplete="${auto}" maxlength="64" spellcheck="false" autocapitalize="off"></label>`;
+  const user = auto => `<label class="acct-f"><span>Username</span><input class="field" name="username" autocomplete="${auto}" maxlength="64" spellcheck="false" autocapitalize="off" autocorrect="off" value="${esc(A.name || '')}"></label>`;
   const shell = (body, wide = false) => page(`<div class="acct ${wide ? 'wide' : ''}">${body}</div>`);
   let p;
   switch (A.stage) {
@@ -75,14 +102,14 @@ VIEWS.account = () => {
     case 'create':
       p = shell(`<form class="acct-card glass" data-form="create" novalidate><button type="button" class="ib sm acct-back" data-stage="welcome" title="Back" data-icon="back"></button>
         <h2>Create your account</h2><p class="muted">Choose a username nobody else has. Letters, digits, _ . and -, 3 to 32 characters; capitals don't make it different.</p>
-        ${user('username')}<small class="acct-hint" data-hint="username"></small>
+        ${nonet}${user('username')}<small class="acct-hint" data-hint="username"></small>
         ${pw('password', 'Password', 'new-password')}${pw('confirm', 'Confirm password', 'new-password')}<small class="acct-hint" data-hint="password">At least 8 characters. A few unrelated words make a strong, memorable password.</small>
         ${err}<button class="btn primary lg" type="submit" ${A.busy ? 'disabled' : ''}>${A.busy ? 'Creating…' : 'Create account'}</button>
         <p class="acct-fine">Next you'll get a recovery code: the only way back in if you forget your password.</p></form>`);
       break;
     case 'login':
       p = shell(`<form class="acct-card glass" data-form="login" novalidate><button type="button" class="ib sm acct-back" data-stage="welcome" title="Back" data-icon="back"></button>
-        <h2>Sign in</h2>${user('username')}${pw('password', 'Password', 'current-password')}
+        <h2>Sign in</h2>${st.expired ? `<p class="muted">Your earlier sign-in as <b>${esc(st.expired)}</b> has ended. Everything on this device is still here; sign in again to sync.</p>` : ''}${nonet}${user('username')}${pw('password', 'Password', 'current-password')}
         ${err}<button class="btn primary lg" type="submit" ${A.busy ? 'disabled' : ''}>${A.busy ? 'Signing in…' : 'Sign in'}</button>
         <button type="button" class="linkish" data-stage="recover">Forgot your password?</button></form>`);
       break;
@@ -106,7 +133,7 @@ VIEWS.account = () => {
     default: {
       const sess = A.sessions;
       const rows = !sess ? `<div class="note">${st.offline ? 'The account server can\'t be reached right now.' : 'Loading…'}</div>` : sess.map(x => `<div class="acct-dev ${x.current ? 'cur' : ''}"><i>${icon(/iphone|android/i.test(x.device) ? 'phone' : 'laptop')}</i><div><b>${esc(x.device)}</b>${x.current ? '<span class="tag">This device</span>' : ''}<small>Signed in ${day(x.created)} · active ${ago(x.last_seen)}</small></div>${x.current ? '' : `<button class="btn sm" data-revoke="${x.id}">Sign out</button>`}</div>`).join('');
-      p = shell(`<div class="acct-head glass"><div class="acct-avatar">${esc((st.username || '?')[0].toUpperCase())}</div><div><h1>${esc(st.username || '')}</h1><p class="muted">${st.offline ? 'Signed in · offline' : 'Signed in'}</p></div><button class="btn" data-logout>Sign out</button></div>
+      p = shell(`<div class="acct-head glass"><div class="acct-avatar">${esc((st.username || '?')[0].toUpperCase())}</div><div><h1>${esc(st.username || '')}</h1><p class="muted">${st.offline ? 'Signed in on this device · not confirmed by the server right now' : 'Signed in'}</p></div><button class="btn" data-logout>Sign out</button></div>
         ${err}
         <div class="glass set-group acct-sync"><h3>Sync</h3>${syncCard()}</div>
         <div class="glass set-group"><h3>Signed-in devices</h3><div class="acct-devs">${rows}</div>
@@ -116,7 +143,7 @@ VIEWS.account = () => {
           <div class="set"><div class="lbl"><b>Recovery code</b><small>Make a new one if you lost it or think someone saw it. The old code stops working.</small></div><button class="btn sm" data-newcode>New recovery code</button></div></div>
         ${st.admin ? adminCard(A.users) : ''}
         <div class="glass set-group acct-danger"><h3>Delete account</h3>
-          <div class="set"><div class="lbl"><b>Delete your Frost account</b><small>Removes the account and signs out every device. Your music, playlists and settings on this computer are not touched. The username becomes free for anyone to take.</small></div><button class="btn sm danger" data-delete>Delete account</button></div></div>`, true);
+          <div class="set"><div class="lbl"><b>Delete your Frost account</b><small>Removes the account and signs out every device. Your music, playlists and settings on this device are not touched. The username becomes free for anyone to take.</small></div><button class="btn sm danger" data-delete>Delete account</button></div></div>`, true);
     }
   }
   wireAccount(p);
@@ -133,11 +160,21 @@ function adminCard(users) {
 
 function formVals(f) { return Object.fromEntries([...new FormData(f)].map(([k, v]) => [k, String(v)])); }
 
+/** One account action at a time. A form stays on screen with what was typed: only its button and message change. */
 async function acctRun(fn) {
   const A = acct();
-  A.busy = true; A.err = ''; acctRedraw();
-  try { await fn(); } catch (e) { A.err = String(e); }
-  A.busy = false; acctRedraw();
+  if (A.busy) return;
+  const f = $('form[data-form]', view), b = f && $('button[type=submit]', f), label = b && b.textContent;
+  A.busy = true; A.err = '';
+  if (f) { acctError(''); b.disabled = true; b.textContent = { create: 'Creating…', login: 'Signing in…', recover: 'Checking…' }[f.dataset.form]; } else acctRedraw();
+  try { await fn(); } catch (e) { A.err = String(e && e.message || e); }
+  A.busy = false;
+  if (f && A.err && f.isConnected) { b.disabled = false; b.textContent = label; acctError(A.err); } else acctRedraw();
+}
+function acctError(msg) {
+  const n = $('[data-err]', view);
+  acct().err = msg;
+  if (n) { n.hidden = !msg; n.textContent = msg; if (msg) n.scrollIntoView({ block: 'nearest' }); }
 }
 
 function askPassword(title, text, ok, danger = false, extra = '') {
@@ -164,25 +201,25 @@ function wireAccount(p) {
   const f = $('form[data-form]', p);
   if (f) {
     const hint = $('[data-hint="username"]', f), un = $('input[name=username]', f);
-    if (hint) un.oninput = () => { hint.textContent = un.value ? acctNameError(un.value) : ''; };
-    setTimeout(() => un?.focus(), 30);
+    un.oninput = () => { A.name = un.value; if (hint) hint.textContent = un.value ? acctNameError(un.value) : ''; };
+    setTimeout(() => (un.value ? $('input[name=password]', f) : un).focus(), 30);
     f.onsubmit = e => {
       e.preventDefault();
       const v = formVals(f), kind = f.dataset.form;
       if (kind === 'create') {
         const bad = acctNameError(v.username) || acctPassError(v.password, v.username, v.confirm);
-        if (bad) { A.err = bad; return acctRedraw(); }
+        if (bad) return acctError(bad);
         acctRun(async () => {
           const r = await invoke('account_register', { username: v.username, password: v.password });
           A.code = r.recovery_code || ''; A.checked = false; A.stage = 'code';
           await acctRefresh();
         });
       } else if (kind === 'login') {
-        if (!v.username.trim() || !v.password) { A.err = 'Enter your username and password.'; return acctRedraw(); }
+        if (!v.username.trim() || !v.password) return acctError('Enter your username and password.');
         acctRun(async () => { await invoke('account_login', { username: v.username, password: v.password }); A.stage = 'home'; await acctRefresh(); toast('Signed in'); });
       } else if (kind === 'recover') {
         const bad = (!v.username.trim() || !v.code.trim() ? 'Enter your username and recovery code.' : '') || acctPassError(v.password, v.username, v.confirm);
-        if (bad) { A.err = bad; return acctRedraw(); }
+        if (bad) return acctError(bad);
         acctRun(async () => {
           const r = await invoke('account_recover', { username: v.username, code: v.code, password: v.password });
           A.code = r.recovery_code || ''; A.checked = false; A.stage = 'code';
@@ -202,8 +239,11 @@ function wireAccount(p) {
   wireSync(p);
   const lo = $('[data-logout]', p);
   if (lo) lo.onclick = async () => {
+    if (A.busy) return;
+    A.busy = true; lo.disabled = true; lo.textContent = 'Signing out…';
     const reached = await invoke('account_logout').catch(() => false);
-    A.stage = 'welcome'; A.sessions = null; await acctRefresh(); acctRedraw();
+    A.busy = false; A.stage = 'welcome'; A.name = ''; await acctLocal(); acctRedraw();
+    if (A.status.username) return toast('Couldn’t sign out. Try again.', true);
     toast(reached ? 'Signed out' : 'Signed out on this device. The server couldn\'t be reached, so the sign-in ends there when it expires.');
   };
   $$('[data-revoke]', p).forEach(b => b.onclick = () => acctRun(async () => { await invoke('account_revoke', { id: Number(b.dataset.revoke) }); await acctRefresh(); }));
@@ -246,7 +286,7 @@ function wireAccount(p) {
   });
   const dl = $('[data-delete]', p);
   if (dl) dl.onclick = async () => {
-    const pass = await askPassword('Delete your Frost account?', `This permanently deletes the account <b>${esc(A.status.username)}</b> on the account server and signs out every device. It can't be undone, and the username becomes free for anyone. Your music, playlists and settings on this computer stay as they are.`, 'Delete account', true,
+    const pass = await askPassword('Delete your Frost account?', `This permanently deletes the account <b>${esc(A.status.username)}</b> on the account server and signs out every device. It can't be undone, and the username becomes free for anyone. Your music, playlists and settings on this device stay as they are.`, 'Delete account', true,
       `<input class="field" data-typename placeholder="Type your username to confirm" autocomplete="off" spellcheck="false" style="width:100%;margin-bottom:8px">`);
     if (!pass) return;
     acctRun(async () => { await invoke('account_delete', { password: pass }); A.stage = 'welcome'; A.sessions = null; await acctRefresh(); toast('Account deleted'); });
@@ -280,7 +320,7 @@ function wireSync(p) {
   const tg = $('[data-synctg]', p);
   if (tg) tg.onclick = async () => {
     const on = !(S.sync && S.sync.enabled);
-    if (on && !await confirmBox('Sync this device?', 'Playlists, liked songs and the look on this computer are merged with your account: nothing here is replaced or removed. Playlists with the same name become one playlist. Your music files stay on this computer.', 'Turn on sync')) return;
+    if (on && !await confirmBox('Sync this device?', 'Playlists, liked songs and the look on this device are merged with your account: nothing here is replaced or removed. Playlists with the same name become one playlist. Your music files stay on this device.', 'Turn on sync')) return;
     S.sync = { ...(S.sync || {}), enabled: on, state: on ? 'syncing' : 'off' }; syncRedraw();
     try { S.sync = await invoke('sync_set_enabled', { on }); } catch (e) { toast(String(e), true); S.sync = await invoke('sync_status').catch(() => S.sync); }
     syncRedraw();
@@ -308,4 +348,4 @@ T.event.listen('sync-applied', e => {
 });
 
 // show whether this device is signed in on the Account button once the app is up
-setTimeout(() => acctRefresh().catch(() => {}), 2500);
+setTimeout(() => acctLocal().then(() => { if (S.acct.status.username) return acctRefresh(); }).catch(() => {}), 2500);

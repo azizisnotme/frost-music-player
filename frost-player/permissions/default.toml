@@ -1,0 +1,19 @@
+[default]
+description = "Everything Frost's own page needs to drive the phone player"
+permissions = [
+  "allow-set-queue",
+  "allow-update-queue",
+  "allow-play",
+  "allow-pause",
+  "allow-stop",
+  "allow-seek",
+  "allow-set-options",
+  "allow-sleep",
+  "allow-state",
+  "allow-pick-audio",
+  "allow-device-music",
+  "allow-minimize",
+  "allow-bars",
+  "allow-register-listener",
+  "allow-remove-listener",
+]

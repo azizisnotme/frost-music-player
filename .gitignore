@@ -1,6 +1,6 @@
-# Cargo build output (several GB): never commit
+# Cargo build output (several GB) and generated mobile projects (tauri android/ios init): never commit
 /target/
-/src-tauri/gen/schemas/
+/src-tauri/gen/
 
 # Installers and update artifacts are built by CI and attached to GitHub Releases
 *.msi
@@ -28,3 +28,7 @@ desktop.ini
 
 # local copies of built installers
 /release/
+
+# Android signing keys
+*.jks
+*.keystore
