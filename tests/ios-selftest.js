@@ -46,12 +46,12 @@
     await say('stream-ends', ok, brief(s));
     // YouTube may refuse GitHub's machines, so this only informs
     const m = await invoke('catalog_resolve', { track: { title: 'Yellow', artist: 'Coldplay', album: '', dur: 267000, isrc: '' } }).catch(e => ({ status: String(e) }));
-    const r = m.track ? await invoke('audio_play', { vid: m.track.vid, title: 'Yellow', artist: 'Coldplay', dur: 267000 }).then(x => x.state, String) : m.status;
+    const got = m.track ? await invoke('audio_play', { vid: m.track.vid, title: 'Yellow', artist: 'Coldplay', dur: 267000 }).then(x => x.state, String) : m.status;
     if (m.track) {
       await player('set_queue', { items: [{ key: '9999:0:2', url: `${S.audioBase}/${m.track.vid}`, title: 'Yellow', artist: 'Coldplay', album: '', art: '' }], index: 0, pos: 0, play: true });
       [ok, s] = await native(x => x.pos > 3 || x.error, 30000);
     }
-    await say('youtube', null, `${r} ${brief(s)}`);
+    await say('youtube', null, `${got} ${brief(s)}`);
     await say('done', true, st());
   } catch (e) { await say('selftest', false, String(e && e.stack || e)); }
 })();
