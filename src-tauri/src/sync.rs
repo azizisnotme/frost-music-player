@@ -118,8 +118,10 @@ impl Meta {
             .and_then(|s| serde_json::from_str(&s).ok());
         match m {
             Some(m) if m.account == account => m,
+            // an account this device hasn't synced with: on, until someone turns it off here
             _ => Meta {
                 account: account.into(),
+                enabled: true,
                 ..Default::default()
             },
         }
@@ -813,6 +815,12 @@ pub struct SyncState {
     state: std::sync::Mutex<String>,
     wake: tokio::sync::Notify,
 }
+impl SyncState {
+    /// Someone signed in: sync now instead of at the next two-minute turn.
+    pub fn signed_in(&self) {
+        self.wake.notify_one();
+    }
+}
 
 fn status_of(lib: &Lib, st: &SyncState) -> Status {
     let state = st.state.lock().map(|s| s.clone()).unwrap_or_default();
@@ -1043,6 +1051,20 @@ mod tests {
     }
     async fn sync(d: &mut Dev, c: &Client, tok: &str) -> Applied {
         run(&d.lib, c, tok, &mut d.meta).await.unwrap()
+    }
+
+    #[test]
+    fn signing_in_syncs_unless_it_was_turned_off_here() {
+        let d = dev("choice", &[]);
+        assert!(Meta::load(&d.lib, "srv|joe").enabled);
+        let mut m = Meta::load(&d.lib, "srv|joe");
+        m.enabled = false;
+        m.save(&d.lib);
+        assert!(!Meta::load(&d.lib, "srv|joe").enabled, "the choice is kept");
+        assert!(
+            Meta::load(&d.lib, "srv|ann").enabled,
+            "another account's own"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

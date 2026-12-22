@@ -3,10 +3,12 @@
 //! that address, and never in Frost's database, settings or logs. Passwords pass straight through to
 //! the server and are not kept.
 
+use crate::sync::SyncState;
 use crate::Lib;
 use frost_account::client::{check_base, Client, Error};
 use frost_account::{AdminUser, Session, SessionInfo};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use tauri::State;
 
 const SERVER_KEY: &str = "account.server";
@@ -230,6 +232,7 @@ pub async fn account_set_server(lib: State<'_, Lib>, url: String) -> Result<Stri
 #[tauri::command]
 pub async fn account_register(
     lib: State<'_, Lib>,
+    sync: State<'_, Arc<SyncState>>,
     username: String,
     password: String,
 ) -> Result<Created, String> {
@@ -240,6 +243,7 @@ pub async fn account_register(
         .map_err(|e| e.to_string())?;
     save(c.base(), &s)?;
     let _ = lib.state_set(EXPIRED_KEY, "");
+    sync.signed_in();
     Ok(Created {
         username: s.username.clone(),
         recovery_code: s.recovery_code.clone(),
@@ -249,6 +253,7 @@ pub async fn account_register(
 #[tauri::command]
 pub async fn account_login(
     lib: State<'_, Lib>,
+    sync: State<'_, Arc<SyncState>>,
     username: String,
     password: String,
 ) -> Result<String, String> {
@@ -259,12 +264,14 @@ pub async fn account_login(
         .map_err(|e| e.to_string())?;
     save(c.base(), &s)?;
     let _ = lib.state_set(EXPIRED_KEY, "");
+    sync.signed_in();
     Ok(s.username)
 }
 
 #[tauri::command]
 pub async fn account_recover(
     lib: State<'_, Lib>,
+    sync: State<'_, Arc<SyncState>>,
     username: String,
     code: String,
     password: String,
@@ -276,6 +283,7 @@ pub async fn account_recover(
         .map_err(|e| e.to_string())?;
     save(c.base(), &s)?;
     let _ = lib.state_set(EXPIRED_KEY, "");
+    sync.signed_in();
     Ok(Created {
         username: s.username.clone(),
         recovery_code: s.recovery_code.clone(),

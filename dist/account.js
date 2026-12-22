@@ -91,7 +91,7 @@ VIEWS.account = () => {
         <p class="lead">A Frost account needs only a username and a password: no email, no phone number, no other account.</p>
         <ul class="acct-points">
           <li>${icon('music')}<span>Your music files stay on your devices. Nothing is uploaded.</span></li>
-          <li>${icon('cloud')}<span>Syncing playlists, likes and settings is optional: you turn it on yourself.</span></li>
+          <li>${icon('cloud')}<span>Your playlists, likes and look follow you to every device you sign in on. You can turn that off on each device.</span></li>
           <li>${icon('user')}<span>Nobody can see your password, library or playlists. The server's admin sees only your username and when you were last active.</span></li>
         </ul>
         ${st.error ? `<div class="note err">${esc(st.error)}</div>` : ''}
@@ -111,6 +111,7 @@ VIEWS.account = () => {
       p = shell(`<form class="acct-card glass" data-form="login" novalidate><button type="button" class="ib sm acct-back" data-stage="welcome" title="Back" data-icon="back"></button>
         <h2>Sign in</h2>${st.expired ? `<p class="muted">Your earlier sign-in as <b>${esc(st.expired)}</b> has ended. Everything on this device is still here; sign in again to sync.</p>` : ''}${nonet}${user('username')}${pw('password', 'Password', 'current-password')}
         ${err}<button class="btn primary lg" type="submit" ${A.busy ? 'disabled' : ''}>${A.busy ? 'Signing in…' : 'Sign in'}</button>
+        <p class="acct-fine">Playlists, liked songs and the look on this device are merged with your account. No playlist or song is removed, and you can turn sync off afterwards.</p>
         <button type="button" class="linkish" data-stage="recover">Forgot your password?</button></form>`);
       break;
     case 'recover':
