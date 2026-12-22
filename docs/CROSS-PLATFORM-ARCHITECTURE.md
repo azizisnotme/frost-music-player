@@ -54,8 +54,8 @@ the DSP and the analyser.
 
 ## 3. Backend infrastructure
 
-A small Frost-operated account service (this repository: `frost-account`). A version for Cloudflare is ready (section 8);
-this is the standalone one:
+A small Frost-operated account service (this repository: `frost-account`). It runs on Cloudflare (section 8);
+this is the standalone version it was ported from:
 
 - **Rust + axum + SQLite** (one server, WAL mode). SQLite's `UNIQUE` constraint on the normalised username makes
   registration races impossible to win twice; it handles thousands of users on a single small server. The schema
@@ -81,7 +81,7 @@ this is the standalone one:
 
 | Item | Needed for | Cost |
 |---|---|---|
-| Server | accounts and sync | free (owner's computer today; Cloudflare free plan prepared, section 8) |
+| Server | accounts and sync | free (Cloudflare free plan, section 8) |
 | Domain name | not needed: the server uses a `workers.dev` address | – |
 | TLS certificate | HTTPS | free (Let's Encrypt via Caddy) |
 | Apple Developer Program | macOS signing + notarization (Developer ID), iOS TestFlight/App Store | $99 / year |
@@ -117,12 +117,10 @@ installing a newer signed APK.
 
 ## 8. The account server
 
-**Status (2026-12-22): built and tested locally, not live yet.** Until `node dev.mjs server deploy --yes` and the move of the
-existing accounts, `https://frost-accounts.frostmusic.workers.dev`, the address built into every app, still leads to
-the standalone server on the owner's computer. Don't deploy before moving the accounts: the new server starts empty.
-
-It is made for Cloudflare's free plan and keeps that address: `frost-account/worker/`. A Worker passes requests to one Durable Object, which holds all accounts in its own
-SQLite database. The rules and the Argon2id hashing are the same Rust code as the standalone server's, compiled to
+It runs on Cloudflare's free plan at `https://frost-accounts.frostmusic.workers.dev`, the address built into every app
+(live since 2026-12-22; before that the address led to the standalone server on the owner's computer). The code is
+`frost-account/worker/`: a Worker passes requests to one Durable Object, which holds all accounts in its own SQLite
+database. The rules and the Argon2id hashing are the same Rust code as the standalone server's, compiled to
 WebAssembly, and the same end-to-end tests run against both (`node dev.mjs server test`).
 
 - **Put a change live**: `node dev.mjs server deploy --yes` (signs in to Cloudflare the first time). Accounts stay.

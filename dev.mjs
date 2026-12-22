@@ -286,7 +286,7 @@ export const COMMANDS = {
   server: ['server <test|deploy --yes>', 'The account server on Cloudflare: test it locally (and the standalone one), or put it live', async ([w, yes]) => {
     if (w === 'test') { await serverTest(); return console.log(good('Both servers pass.')); }
     if (w !== 'deploy') stop('server test or server deploy');
-    if (yes !== '--yes') stop('This replaces what answers at the address built into every app. The accounts must already be there (docs/CROSS-PLATFORM-ARCHITECTURE.md, section 8). If they are: server deploy --yes');
+    if (yes !== '--yes') stop('This replaces the live account server every app uses; the accounts stay. Run server test first, then: server deploy --yes');
     buildRules();
     if (/not authenticated/i.test(ask(...wrangler('whoami')) ?? 'not authenticated')) run(...wrangler('login'));
     run(...wrangler('deploy'), { cwd: WORKER });
