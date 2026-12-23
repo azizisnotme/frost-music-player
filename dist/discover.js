@@ -331,7 +331,7 @@ function discoverFeed(dr) {
     }
     const local = recommend();
     if (local.length) {
-      const s = el(`<section class="block"><div class="block-head"><h2>${icon('library')}From your library</h2><span class="src-note">Picked on this computer from your plays, likes and genres</span></div><div class="shelf" data-ctx="rec">${local.map(trackCard).join('')}</div></section>`);
+      const s = el(`<section class="block"><div class="block-head"><h2>${icon('library')}From your library</h2><span class="src-note">Picked on this ${MOBILE ? 'phone' : 'computer'} from your plays, likes and genres</span></div><div class="shelf" data-ctx="rec">${local.map(trackCard).join('')}</div></section>`);
       wireCards(s, { rec: local.map(t => t.id) }); dr.append(s);
     }
     const disc = S.all.filter(t => t.kind === 'yt' && t.plays > 0 && t.added > Date.now() / 1000 - 21 * 86400).sort((a, b) => b.last_played - a.last_played).slice(0, 20);

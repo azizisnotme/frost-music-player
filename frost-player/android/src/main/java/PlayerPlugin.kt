@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Network
@@ -53,6 +54,7 @@ import app.tauri.plugin.Plugin
 import com.google.common.util.concurrent.ListenableFuture
 import java.io.File
 import kotlin.concurrent.thread
+import kotlin.math.roundToInt
 
 @InvokeArg
 class Song {
@@ -210,6 +212,11 @@ class PlayerPlugin(private val activity: Activity) : Plugin(activity), Player.Li
             WindowInsetsCompat.CONSUMED
         }
         ViewCompat.requestApplyInsets(root)
+    }
+
+    /** A web view reads the phone's text size only once, when it is made. */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        page?.settings?.textZoom = (newConfig.fontScale * 100).roundToInt()
     }
 
     private fun paint(color: String, light: Boolean) {

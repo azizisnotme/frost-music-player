@@ -22,6 +22,9 @@
     await reloadLibrary();
     await say('playlist-in-library', libSongs().length === before + 1 && libSongs().some(t => t.id === sid), `${before} -> ${libSongs().length}`);
     await invoke('playlist_delete', { id: pid }); await reloadLibrary();
+    // nothing on a phone may lead to the PC's folder picker
+    go('import'); const tab = !!$('[data-tab="folder"]'); go('downloads'); const dest = $('.dl-dest').offsetHeight; go('home');
+    await say('no-folder-picker', !tab && dest === 0, `import tab ${tab}, save-to box ${dest} px`);
     S.settings.autoplay = false;
     playList(ids.slice(0, 2), 0, 'list');
     await say('play', await until(() => audio.currentTime > 1, 10000), st());

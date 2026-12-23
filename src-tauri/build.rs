@@ -88,7 +88,28 @@ const COMMANDS: &[&str] = &[
     "import_report",
 ];
 
+/// Changes Android would otherwise rebuild the window for. A rebuilt window loses the page, and Tauri's plugins keep
+/// pointing at the old one: Back closes the app and the system bars cover the page.
+fn keep_window(manifest: &str) -> String {
+    let (key, all) = ("android:configChanges=\"", "orientation|keyboardHidden|keyboard|navigation|touchscreen|screenSize|smallestScreenSize|screenLayout|density|fontScale|fontWeightAdjustment|locale|layoutDirection|uiMode|colorMode|mcc|mnc");
+    let start = manifest
+        .find(key)
+        .expect("no configChanges in the Android manifest")
+        + key.len();
+    let end = start + manifest[start..].find('"').expect("unclosed configChanges");
+    format!("{}{all}{}", &manifest[..start], &manifest[end..])
+}
+
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        let path = "gen/android/app/src/main/AndroidManifest.xml";
+        println!("cargo:rerun-if-changed={path}");
+        let old = std::fs::read_to_string(path).expect("run `cargo tauri android init` first");
+        let new = keep_window(&old);
+        if new != old {
+            std::fs::write(path, new).expect("couldn't write the Android manifest");
+        }
+    }
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),

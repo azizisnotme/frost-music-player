@@ -215,12 +215,12 @@ function startView(st) {
   const list = PROVIDERS.filter(x => !q || norm(x.name + ' ' + HOW[x.how]).includes(q));
   const n = el(`<div><div class="imp">
     <div class="imp-main glass">
-      <div class="seg imp-tabs">${[['link', 'link', 'Link'], ['file', 'file', 'File'], ['paste', 'lyrics', 'Paste'], ['folder', 'folder', 'Folder']].map(([k, ic, l]) => `<button data-tab="${k}" class="${st.tab === k ? 'on' : ''}">${icon(ic)}${l}</button>`).join('')}</div>
+      <div class="seg imp-tabs">${[['link', 'link', 'Link'], ['file', 'file', 'File'], ['paste', 'lyrics', 'Paste'], ...(MOBILE ? [] : [['folder', 'folder', 'Folder']])].map(([k, ic, l]) => `<button data-tab="${k}" class="${st.tab === k ? 'on' : ''}">${icon(ic)}${l}</button>`).join('')}</div>
       ${st.error ? `<div class="note err" style="margin:12px 0 0">${esc(st.error)}</div>` : ''}
       <div class="imp-pane">${{
         link: `<label class="faint">Playlist or album link</label><div class="row"><input class="field" id="imp-url" placeholder="https://…" value="${esc(st.url)}" spellcheck="false"><button class="btn primary" data-go-url>${icon('search')}Read</button></div>
           <div class="detect" id="imp-detect">${detectLine(st.url)}</div><div id="imp-sp"></div>`,
-        file: `<div class="drop" data-pick>${icon('import')}<b>Drop a playlist file anywhere in Frost</b><span class="faint">or click to choose one: M3U, M3U8, PLS, XSPF, CSV, TSV, JSON, XML, TXT</span></div>`,
+        file: `<div class="drop" data-pick>${icon('import')}<b>${MOBILE ? 'Choose a playlist file' : 'Drop a playlist file anywhere in Frost'}</b><span class="faint">${MOBILE ? '' : 'or click to choose one: '}M3U, M3U8, PLS, XSPF, CSV, TSV, JSON, XML, TXT</span></div>`,
         paste: `<label class="faint">One song per line</label><textarea class="field" id="imp-text" rows="9" placeholder="Daft Punk - One More Time&#10;Bohemian Rhapsody by Queen&#10;1. Massive Attack – Teardrop 5:29&#10;https://youtu.be/…">${esc(st.text)}</textarea>
           <div class="row" style="justify-content:space-between"><span class="faint" id="imp-count">${plural(st.text.split('\n').filter(l => l.trim()).length, 'line')}</span><button class="btn primary" data-go-text>${icon('search')}Find these songs</button></div>`,
         folder: `<div class="drop" data-folder>${icon('folder')}<b>Choose a folder of music</b><span class="faint">Its audio files join your library (nothing is moved or copied) and become a playlist named after the folder.</span></div>`,

@@ -601,7 +601,7 @@ canvas.viz.preview { height: 90px; border-radius: 12px; background: var(--hover)
 .crp { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(4, 8, 20, .55); color: #fff; opacity: 0; transition: opacity var(--t); }
 .cr:hover .crp { opacity: 1; }
 .crt { min-width: 0; }
-.crt .tt, .irw .tt, .irm .tt, .rs .tt { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; }
+.crt .tt, .irw .tt, .irm .tt, .rs .tt { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .crt .ta, .irw .ta, .irm .ta, .rs .ta { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .crt a, .cra a { color: inherit; }
 .crt a:hover, .cra a:hover, .link:hover { color: var(--accent); text-decoration: underline; cursor: pointer; }
@@ -1709,6 +1709,12 @@ textarea.own-lyrics { width: 100%; height: auto; min-height: 180px; padding: 10p
 :root.mobile .field { font-size: 16px; min-height: 42px; }
 :root.mobile .btn { min-height: 42px; }
 :root.mobile .btn.sm { min-height: 36px; }
+:root.mobile .chips > .chip, :root.mobile .seg button { min-height: 38px; }
+:root.mobile :is(.back, .linkish, .block-head .more, .linkrow button) { min-height: 40px; }
+:root.mobile .back { margin: -10px 0 4px; padding-right: 16px; }
+:root.mobile .search .q-go { width: 36px; height: 36px; top: 0; right: 0; }
+:root.mobile .block-head h2 { white-space: nowrap; }
+:root.mobile .dl-dest { display: none !important; }   /* a phone app keeps its files in one place, and there is no folder to pick or open */
 :root.mobile .toolbar { gap: 8px; }
 :root.mobile .dl-layout, :root.mobile .now { grid-template-columns: minmax(0, 1fr); }
 :root.mobile .dl-panel, :root.mobile .fpanel { position: static; max-height: none; }
