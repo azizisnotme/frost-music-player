@@ -80,7 +80,7 @@ Adding a command means adding it to `generate_handler!` in `lib.rs`, to `COMMAND
 - **Logo:** an ice musical note: faceted, frosted ice with fern-like frost and a few small shards. Everything is in `branding/`:
   - `png/frost-icon.png`: app icon, 1024 px, on a midnight-navy rounded tile (the exe, MSI, Start menu, taskbar and window icon).
   - `png/frost-logo.png`: the same note alone, transparent, 1024 px (the boot screen uses `dist/logo-full.png`, 256 px).
-  - `png/frost-icon-small.png` and `png/frost-icon-small-{16,24,32,48,64}.png`: a simplified version with fewer facets and a thicker stem, for the ICO's small sizes; `png/frost-logo-small.png` is its transparent form (`dist/logo.png`, 128 px, used by the sidebar and the nav rail).
+  - `png/frost-icon-small.png` and `png/frost-icon-small-{16,24,32,48}.png`: a simplified version with fewer facets and a thicker stem, for the ICO's small sizes; `png/frost-logo-small.png` is its transparent form (`dist/logo.png`, 128 px, used by the sidebar and the nav rail).
   - `png/frost-wordmark.png`: the note and "Frost", 1840×760, transparent.
   - `installer-dialog.bmp` and `installer-banner.bmp`: the MSI's welcome-dialog and banner art.
 
