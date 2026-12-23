@@ -1,4 +1,4 @@
-//! Updates (README › Releases and updates). Computers: Tauri's signed updater; the file is downloaded and
+//! Updates (docs/RELEASING.md). Computers: Tauri's signed updater; the file is downloaded and
 //! verified first, then installed at once or when Frost closes. Phones: GitHub's record of the latest
 //! release (frost_core::update); Android's own installer then accepts only an app signed with Frost's key.
 
@@ -28,7 +28,7 @@ mod desktop {
     use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
     /// Second trusted updater key. Its private half is kept offline, apart from the main key, so losing
-    /// either one still leaves a key that installed copies accept (README › Releases and updates).
+    /// either one still leaves a key that installed copies accept (docs/RELEASING.md).
     const BACKUP_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlFMDIxMzk3RUJCREI1RDcKUldUWHRiM3JseE1DbmdRbkFlYnRVc1BxM2tTV0gvNHZnd0pDLzJsdzFkenBRZmlxdENxSHREQXcK";
 
     #[derive(Default)]

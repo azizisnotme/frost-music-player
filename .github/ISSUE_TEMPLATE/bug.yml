@@ -1,0 +1,26 @@
+name: Something doesn't work
+description: A bug in Frost on Windows, Android or iPhone
+labels: [bug]
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Where?
+      options: [Windows, Android, iPhone or iPad]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Frost version
+      description: In Frost: Settings, then Check for updates.
+      placeholder: 2.15.2
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: The steps that lead to it help most. This page is public, so leave out usernames, passwords and recovery codes.
+    validations:
+      required: true

@@ -1,9 +1,9 @@
 # Windows build, tests and (on a version tag) a signed GitHub Release that the in-app updater reads.
 #
 # Secrets (Settings › Secrets and variables › Actions):
-#   TAURI_SIGNING_PRIVATE_KEY           contents of the private updater key (see README › Releases)
+#   TAURI_SIGNING_PRIVATE_KEY           contents of the private updater key (see docs/RELEASING.md)
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
-# Either updater key works here (main or backup, see README). Without any, everything still builds and
+# Either updater key works here (main or backup, see docs/RELEASING.md). Without any, everything still builds and
 # a tag still releases; installed copies then show "Open download page" instead of installing silently.
 name: build
 

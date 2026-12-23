@@ -212,7 +212,7 @@ VIEWS.import = () => {
 function startView(st) {
   const prov = PROVIDERS.find(x => x.id === st.provSel);
   const q = norm(st.provQ);
-  const list = PROVIDERS.filter(x => !q || norm(x.name + ' ' + HOW[x.how]).includes(q));
+  const list = PROVIDERS.filter(x => (!MOBILE || x.id !== 'folder') && (!q || norm(x.name + ' ' + HOW[x.how]).includes(q)));
   const n = el(`<div><div class="imp">
     <div class="imp-main glass">
       <div class="seg imp-tabs">${[['link', 'link', 'Link'], ['file', 'file', 'File'], ['paste', 'lyrics', 'Paste'], ...(MOBILE ? [] : [['folder', 'folder', 'Folder']])].map(([k, ic, l]) => `<button data-tab="${k}" class="${st.tab === k ? 'on' : ''}">${icon(ic)}${l}</button>`).join('')}</div>
